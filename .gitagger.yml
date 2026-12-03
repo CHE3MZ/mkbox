@@ -12,12 +12,8 @@ message:
   cmds:
     - cmd: echo ""
 on:
-  failure:
+  start:
     - shell: sh
-      os: macos, linux
+      os: windows, macos, linux
       run:
-        - echo "gitagger failed"
-    - shell: pwsh
-      os: windows
-      run:
-        - echo "gitagger failed"
+        - sh scripts/release.sh
