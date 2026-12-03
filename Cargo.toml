@@ -2,5 +2,16 @@
 name = "mkbox"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.90.0"
+license = "MIT"
 
 [dependencies]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
