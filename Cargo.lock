@@ -325,6 +325,9 @@ dependencies = [
 [[package]]
 name = "mkbox-net"
 version = "0.1.0"
+dependencies = [
+ "mkbox-core",
+]
 
 [[package]]
 name = "mkbox-windows"

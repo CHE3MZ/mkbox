@@ -7,5 +7,8 @@ license.workspace = true
 repository.workspace = true
 description = "Network policy enforcement for mkbox: proxy, allowlist, and DNS guard."
 
+[dependencies]
+mkbox-core.workspace = true
+
 [lints]
 workspace = true
