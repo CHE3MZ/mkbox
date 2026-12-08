@@ -247,6 +247,7 @@ version = "0.1.0"
 dependencies = [
  "mkbox-core",
  "mkbox-linux",
+ "mkbox-macos",
 ]
 
 [[package]]
@@ -283,6 +284,9 @@ dependencies = [
 [[package]]
 name = "mkbox-macos"
 version = "0.1.0"
+dependencies = [
+ "mkbox-core",
+]
 
 [[package]]
 name = "mkbox-net"

@@ -85,6 +85,13 @@ pub fn spawn(
         }
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        if resolution.tier == Tier::MacosSeatbelt {
+            return spawn_macos(policy, command, resolution);
+        }
+    }
+
     Err(SandboxError::BackendUnavailable {
         backend: format!("{:?}", resolution.tier),
         reason: format!(
@@ -103,16 +110,30 @@ fn spawn_linux(
     let context = mkbox_core::ResolveContext::new(command.cwd.clone());
     let resolved = mkbox_core::resolve_policy(policy, &context)?;
     let prepared = mkbox_linux::prepare(&resolved, command, &mkbox_linux::BwrapOptions::default())?;
-    spawn_prepared(&prepared, resolution)
+    spawn_prepared(&prepared, &command.cwd, resolution)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+fn spawn_macos(
+    policy: &SandboxPolicy,
+    command: &Command,
+    resolution: Resolution,
+) -> Result<SandboxedProcess> {
+    let context = mkbox_core::ResolveContext::new(command.cwd.clone());
+    let resolved = mkbox_core::resolve_policy(policy, &context)?;
+    let prepared = mkbox_macos::prepare(&resolved, command)?;
+    spawn_prepared(&prepared, &command.cwd, resolution)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn spawn_prepared(
     prepared: &mkbox_core::PreparedCommand,
+    cwd: &std::path::Path,
     resolution: Resolution,
 ) -> Result<SandboxedProcess> {
     let child = std::process::Command::new(&prepared.program)
         .args(&prepared.args)
+        .current_dir(cwd)
         .spawn()
         .map_err(|error| {
             SandboxError::Spawn(format!(

@@ -24,6 +24,7 @@ glob = "0.3"
 mkbox = { version = "0.1.0", path = "crates/mkbox" }
 mkbox-core = { version = "0.1.0", path = "crates/mkbox-core" }
 mkbox-linux = { version = "0.1.0", path = "crates/mkbox-linux" }
+mkbox-macos = { version = "0.1.0", path = "crates/mkbox-macos" }
 serde = { version = "1.0", features = ["derive"] }
 serde-saphyr = { version = "3.0", default-features = false, features = [
   "deserialize",
