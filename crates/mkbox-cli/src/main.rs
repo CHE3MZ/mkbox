@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
-use mkbox::{Availability, BackendSelection, Config, Platform, resolve};
+use mkbox::{Availability, BackendSelection, Command, Config, Platform, resolve};
 
 /// The config mkbox writes when asked to create a new one.
 const DEFAULT_CONFIG: &str = r#"version: 1
@@ -34,11 +34,17 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(CliError::Exit(status)) => exit_code(status.code()),
         Err(error) => {
             eprintln!("mkbox: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+fn exit_code(code: Option<i32>) -> ExitCode {
+    code.and_then(|value| u8::try_from(value).ok())
+        .map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
 /// Run commands in a sandbox.
@@ -140,6 +146,10 @@ enum CliError {
     Sandbox(#[from] mkbox::SandboxError),
     #[error("not implemented yet: {0}")]
     NotImplemented(String),
+    #[error("could not wait for the sandboxed process: {source}")]
+    Wait { source: std::io::Error },
+    #[error("the command exited with {0}")]
+    Exit(std::process::ExitStatus),
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
@@ -251,24 +261,41 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
     let selection = selection(cli, &config);
     let platform = Platform::current();
     let availability = Availability::default();
-    let resolution = resolve(selection, platform, availability, &policy)?;
 
-    let workdir = cli.dir.clone().unwrap_or_else(|| PathBuf::from("."));
-    let command = cli.command.join(" ");
+    let (program, args) = cli
+        .command
+        .split_first()
+        .ok_or_else(|| CliError::Usage("no command given".to_owned()))?;
+    let command = Command {
+        program: program.clone(),
+        args: args.to_vec(),
+        cwd: absolute_dir(cli.dir.as_deref()),
+    };
 
     if cli.verbose {
         eprintln!(
-            "mkbox: platform={platform:?} tier={:?} workdir={} timeout={:?}",
-            resolution.tier,
-            workdir.display(),
-            cli.timeout,
+            "mkbox: platform={platform:?} selection={selection:?} program={program} timeout={:?}",
+            cli.timeout
         );
     }
 
-    Err(CliError::NotImplemented(format!(
-        "the {:?} backend cannot run commands yet (would run \"{command}\")",
-        resolution.tier
-    )))
+    let mut process = mkbox::spawn(&policy, &command, selection, platform, availability)?;
+    let status = process.wait().map_err(|source| CliError::Wait { source })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CliError::Exit(status))
+    }
+}
+
+fn absolute_dir(dir: Option<&std::path::Path>) -> PathBuf {
+    match dir {
+        Some(path) if path.is_absolute() => path.to_path_buf(),
+        Some(path) => {
+            std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+        }
+        None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    }
 }
 
 fn selection(cli: &Cli, config: &Config) -> BackendSelection {
@@ -384,9 +411,9 @@ mod tests {
     }
 
     #[test]
-    fn a_command_reports_not_implemented() {
-        let cli = parse(&["mkbox", "-v", "echo", "hi"]);
-        assert!(matches!(run(&cli), Err(CliError::NotImplemented(_))));
+    fn a_command_with_psec_is_rejected_before_spawning() {
+        let cli = parse(&["mkbox", "-v", "--backend", "psec", "echo", "hi"]);
+        assert!(matches!(run(&cli), Err(CliError::Sandbox(_))));
     }
 
     #[test]

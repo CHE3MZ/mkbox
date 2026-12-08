@@ -4,8 +4,10 @@
 //! strongest backend the host can run. Filesystem and network rules are
 //! enforced by the platform rather than by trusting the process itself.
 //!
-//! This crate is the public facade. It re-exports the core types and, as the
-//! platform backends land, the entry points that run a sandboxed process.
+//! This crate is the public facade. It re-exports the core types and the
+//! entry points that run a sandboxed process.
+
+pub mod run;
 
 pub use mkbox_core::{
     Availability, BackendName, BackendSelection, CONFIG_VERSION, Command, Config, DegradedReason,
@@ -13,3 +15,4 @@ pub use mkbox_core::{
     NetworkPolicy, PathEntry, Platform, PolicyRequirements, PreparedCommand, ProfileConfig,
     Resolution, Result, SandboxCapabilities, SandboxError, SandboxPolicy, Tier, VERSION, resolve,
 };
+pub use run::{SandboxedProcess, spawn};

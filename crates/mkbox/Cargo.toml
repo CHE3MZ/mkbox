@@ -10,5 +10,8 @@ repository.workspace = true
 [dependencies]
 mkbox-core.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+mkbox-linux.workspace = true
+
 [lints]
 workspace = true

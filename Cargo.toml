@@ -22,6 +22,7 @@ repository = "https://github.com/CHE3MZ/mkbox"
 clap = { version = "4.5", features = ["derive"] }
 mkbox = { version = "0.1.0", path = "crates/mkbox" }
 mkbox-core = { version = "0.1.0", path = "crates/mkbox-core" }
+mkbox-linux = { version = "0.1.0", path = "crates/mkbox-linux" }
 serde = { version = "1.0", features = ["derive"] }
 serde-saphyr = { version = "3.0", default-features = false, features = [
   "deserialize",

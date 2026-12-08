@@ -240,6 +240,7 @@ name = "mkbox"
 version = "0.1.0"
 dependencies = [
  "mkbox-core",
+ "mkbox-linux",
 ]
 
 [[package]]
