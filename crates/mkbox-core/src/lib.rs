@@ -1,8 +1,8 @@
-//! mkbox runs processes under operating system native confinement.
+//! Core types shared by every mkbox crate.
 //!
-//! You describe what a process may do with a policy, and mkbox picks the
-//! strongest backend the host can run. Filesystem and network rules are
-//! enforced by the platform rather than by trusting the process itself.
+//! This crate holds the policy model, backend resolution, and the config
+//! layer. It carries no operating system code and no unsafe blocks, so the
+//! rest of the workspace can depend on it freely.
 
 pub mod backend;
 pub mod config;
@@ -19,5 +19,5 @@ pub use config::{
 pub use error::{Result, SandboxError};
 pub use policy::{DomainRule, FilesystemPolicy, NetworkPolicy, PathEntry, SandboxPolicy};
 
-/// The version of the mkbox crate.
+/// The version of the mkbox crate family.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

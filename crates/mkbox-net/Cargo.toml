@@ -1,0 +1,11 @@
+[package]
+name = "mkbox-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Network policy enforcement for mkbox: proxy, allowlist, and DNS guard."
+
+[lints]
+workspace = true

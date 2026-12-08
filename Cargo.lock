@@ -18,9 +18,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "mkbox"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
- "thiserror",
+ "mkbox-core",
 ]
 
 [[package]]
@@ -29,6 +27,31 @@ version = "0.1.0"
 dependencies = [
  "mkbox",
 ]
+
+[[package]]
+name = "mkbox-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "mkbox-linux"
+version = "0.1.0"
+
+[[package]]
+name = "mkbox-macos"
+version = "0.1.0"
+
+[[package]]
+name = "mkbox-net"
+version = "0.1.0"
+
+[[package]]
+name = "mkbox-windows"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"

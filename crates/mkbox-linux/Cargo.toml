@@ -1,18 +1,11 @@
 [package]
-name = "mkbox"
+name = "mkbox-linux"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description.workspace = true
 repository.workspace = true
-
-[dependencies]
-serde.workspace = true
-thiserror.workspace = true
-
-[dev-dependencies]
-serde_json = "1.0"
+description = "Linux backend for mkbox: bubblewrap, seccomp, and Landlock."
 
 [lints]
 workspace = true

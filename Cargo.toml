@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["mkbox", "mkbox-cli"]
+members = [
+  "crates/mkbox",
+  "crates/mkbox-cli",
+  "crates/mkbox-core",
+  "crates/mkbox-linux",
+  "crates/mkbox-macos",
+  "crates/mkbox-net",
+  "crates/mkbox-windows",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,7 +19,8 @@ description = "Sandboxing for all platforms"
 repository = "https://github.com/CHE3MZ/mkbox"
 
 [workspace.dependencies]
-mkbox = { version = "0.1.0", path = "mkbox" }
+mkbox = { version = "0.1.0", path = "crates/mkbox" }
+mkbox-core = { version = "0.1.0", path = "crates/mkbox-core" }
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 
