@@ -17,7 +17,7 @@ theme:
   logo: assets/icon.png
   favicon: assets/icon.png
   font:
-    text: Averia Serif Libre
+    text: Alata
     code: Outfit
   palette:
     - media: "(prefers-color-scheme)"
