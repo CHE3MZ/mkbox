@@ -17,6 +17,10 @@ pub enum SandboxError {
     #[error("invalid sandbox policy: {0}")]
     InvalidPolicy(String),
 
+    /// The configuration file is malformed or names something that does not exist.
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
+
     /// The selected backend is missing at runtime.
     #[error("backend {backend} is unavailable: {reason}")]
     BackendUnavailable {
@@ -92,5 +96,11 @@ mod tests {
             error.to_string(),
             "the command exceeded its 30 second timeout"
         );
+    }
+
+    #[test]
+    fn invalid_config_displays_its_reason() {
+        let error = SandboxError::InvalidConfig("unknown profile".to_owned());
+        assert_eq!(error.to_string(), "invalid configuration: unknown profile");
     }
 }

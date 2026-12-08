@@ -12,6 +12,7 @@ repository = "https://github.com/CHE3MZ/mkbox"
 
 [workspace.dependencies]
 mkbox = { version = "0.1.0", path = "mkbox" }
+serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 
 [workspace.lints.rust]
