@@ -1,0 +1,393 @@
+//! Backend selection and the capabilities each backend can enforce.
+
+use crate::error::{Result, SandboxError};
+use crate::policy::SandboxPolicy;
+
+/// The backend the caller asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selection {
+    /// Pick the strongest backend the host supports and the policy allows.
+    Auto,
+    /// The standard backend for the platform, falling back within that platform.
+    Standard,
+    /// The Windows PSEC backend, and nothing else.
+    Psec,
+}
+
+/// The operating system mkbox is running on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    /// Linux.
+    Linux,
+    /// macOS.
+    Macos,
+    /// Windows.
+    Windows,
+}
+
+/// What the host can currently provide, discovered at runtime.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Availability {
+    /// PSEC is present and usable. Only meaningful on Windows.
+    pub psec: bool,
+    /// The elevated Windows account and filters have been provisioned.
+    pub elevated_provisioned: bool,
+}
+
+/// A concrete backend that can run a sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    /// bubblewrap with seccomp and Landlock on Linux.
+    LinuxBwrap,
+    /// Seatbelt on macOS.
+    MacosSeatbelt,
+    /// The restricted-token Windows backend. It has no kernel network fence.
+    WindowsRestricted,
+    /// The provisioned Windows account with WFP filters.
+    WindowsElevated,
+    /// The Windows Process Security Environment.
+    WindowsPsec,
+}
+
+/// How a backend controls network egress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkEnforcement {
+    /// The kernel refuses egress except through the sandbox's own path.
+    KernelFence,
+    /// Egress is only controlled through a proxy the process could try to avoid.
+    ProxyOnly,
+    /// The backend does not control egress.
+    None,
+}
+
+/// What a backend can enforce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxCapabilities {
+    /// The backend can deny reads at chosen paths.
+    pub fs_read_deny: bool,
+    /// The backend can deny writes at chosen paths.
+    pub fs_write_deny: bool,
+    /// How the backend controls network egress.
+    pub network: NetworkEnforcement,
+    /// The backend needs a one time administrator setup before it can run.
+    pub needs_provisioning: bool,
+}
+
+impl SandboxCapabilities {
+    /// Whether these capabilities can enforce every requirement.
+    #[must_use]
+    pub fn satisfies(&self, requirements: &PolicyRequirements) -> bool {
+        (!requirements.read_deny || self.fs_read_deny)
+            && (!requirements.write_deny || self.fs_write_deny)
+            && (!requirements.network_control || self.network != NetworkEnforcement::None)
+    }
+}
+
+/// The parts of a policy that a backend has to be able to enforce.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PolicyRequirements {
+    /// Some path must be unreadable.
+    pub read_deny: bool,
+    /// Some path must be unwritable.
+    pub write_deny: bool,
+    /// Network access must be controlled.
+    pub network_control: bool,
+}
+
+impl PolicyRequirements {
+    /// Work out what a policy needs from its backends.
+    ///
+    /// Egress is denied by default, so every policy asks for network control.
+    #[must_use]
+    pub fn from_policy(policy: &SandboxPolicy) -> Self {
+        Self {
+            read_deny: !policy.filesystem.deny_read.is_empty(),
+            write_deny: !policy.filesystem.deny_write.is_empty(),
+            network_control: true,
+        }
+    }
+}
+
+/// A backend together with the guarantees it gives for this policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolution {
+    /// The backend that was chosen.
+    pub tier: Tier,
+    /// What that backend can enforce.
+    pub capabilities: SandboxCapabilities,
+    /// A guarantee that is weaker than it could be on this host.
+    pub degraded: Option<DegradedReason>,
+}
+
+/// A weaker guarantee the caller should surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DegradedReason {
+    /// The backend has no kernel network fence, so egress control is proxy only.
+    NetworkProxyOnly,
+}
+
+impl Tier {
+    /// The capabilities this backend reports.
+    #[must_use]
+    pub fn capabilities(self) -> SandboxCapabilities {
+        match self {
+            Self::LinuxBwrap | Self::MacosSeatbelt | Self::WindowsPsec => SandboxCapabilities {
+                fs_read_deny: true,
+                fs_write_deny: true,
+                network: NetworkEnforcement::KernelFence,
+                needs_provisioning: false,
+            },
+            Self::WindowsElevated => SandboxCapabilities {
+                fs_read_deny: true,
+                fs_write_deny: true,
+                network: NetworkEnforcement::KernelFence,
+                needs_provisioning: true,
+            },
+            Self::WindowsRestricted => SandboxCapabilities {
+                fs_read_deny: true,
+                fs_write_deny: true,
+                network: NetworkEnforcement::ProxyOnly,
+                needs_provisioning: false,
+            },
+        }
+    }
+}
+
+/// Choose a backend for the policy.
+///
+/// `Auto` tries the strongest available backend first and keeps the first one
+/// that can enforce the policy. An explicit [`Selection::Standard`] or
+/// [`Selection::Psec`] never falls back to a different backend.
+///
+/// # Errors
+///
+/// Returns [`SandboxError::BackendRejected`] when PSEC was asked for on a host
+/// that cannot run it, and [`SandboxError::Unsatisfiable`] when no candidate
+/// can enforce the policy.
+pub fn resolve(
+    selection: Selection,
+    platform: Platform,
+    availability: Availability,
+    policy: &SandboxPolicy,
+) -> Result<Resolution> {
+    let requirements = PolicyRequirements::from_policy(policy);
+    let candidates = candidates(selection, platform, availability)?;
+
+    for tier in candidates {
+        let capabilities = tier.capabilities();
+        if capabilities.satisfies(&requirements) {
+            let degraded =
+                (tier == Tier::WindowsRestricted).then_some(DegradedReason::NetworkProxyOnly);
+            return Ok(Resolution {
+                tier,
+                capabilities,
+                degraded,
+            });
+        }
+    }
+
+    Err(SandboxError::Unsatisfiable(
+        "no backend on this host can enforce the policy".to_owned(),
+    ))
+}
+
+fn candidates(
+    selection: Selection,
+    platform: Platform,
+    availability: Availability,
+) -> Result<Vec<Tier>> {
+    match (selection, platform) {
+        (Selection::Auto | Selection::Standard, Platform::Linux) => Ok(vec![Tier::LinuxBwrap]),
+        (Selection::Auto | Selection::Standard, Platform::Macos) => Ok(vec![Tier::MacosSeatbelt]),
+        (Selection::Auto, Platform::Windows) => Ok(windows_auto_order(availability)),
+        (Selection::Standard, Platform::Windows) => {
+            if availability.elevated_provisioned {
+                Ok(vec![Tier::WindowsElevated])
+            } else {
+                Ok(vec![Tier::WindowsRestricted])
+            }
+        }
+        (Selection::Psec, Platform::Windows) => {
+            if availability.psec {
+                Ok(vec![Tier::WindowsPsec])
+            } else {
+                Err(SandboxError::BackendRejected("psec".to_owned()))
+            }
+        }
+        (Selection::Psec, Platform::Linux | Platform::Macos) => {
+            Err(SandboxError::BackendRejected("psec".to_owned()))
+        }
+    }
+}
+
+fn windows_auto_order(availability: Availability) -> Vec<Tier> {
+    let mut tiers = Vec::new();
+    if availability.psec {
+        tiers.push(Tier::WindowsPsec);
+    }
+    if availability.elevated_provisioned {
+        tiers.push(Tier::WindowsElevated);
+    }
+    tiers.push(Tier::WindowsRestricted);
+    tiers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Availability, DegradedReason, NetworkEnforcement, Platform, PolicyRequirements,
+        SandboxCapabilities, Selection, Tier, resolve,
+    };
+    use crate::policy::SandboxPolicy;
+    use crate::policy::filesystem::{FilesystemPolicy, PathEntry};
+
+    fn policy_with_read_deny() -> SandboxPolicy {
+        SandboxPolicy {
+            filesystem: FilesystemPolicy {
+                deny_read: vec![PathEntry::glob("**/.env")],
+                ..FilesystemPolicy::default()
+            },
+            ..SandboxPolicy::default()
+        }
+    }
+
+    #[test]
+    fn linux_auto_uses_bubblewrap() {
+        let resolution = resolve(
+            Selection::Auto,
+            Platform::Linux,
+            Availability::default(),
+            &SandboxPolicy::default(),
+        )
+        .expect("linux should resolve");
+        assert_eq!(resolution.tier, Tier::LinuxBwrap);
+        assert!(resolution.degraded.is_none());
+        assert_eq!(
+            resolution.capabilities.network,
+            NetworkEnforcement::KernelFence
+        );
+    }
+
+    #[test]
+    fn macos_standard_uses_seatbelt() {
+        let resolution = resolve(
+            Selection::Standard,
+            Platform::Macos,
+            Availability::default(),
+            &SandboxPolicy::default(),
+        )
+        .expect("macos should resolve");
+        assert_eq!(resolution.tier, Tier::MacosSeatbelt);
+    }
+
+    #[test]
+    fn windows_auto_prefers_psec() {
+        let availability = Availability {
+            psec: true,
+            elevated_provisioned: true,
+        };
+        let resolution = resolve(
+            Selection::Auto,
+            Platform::Windows,
+            availability,
+            &SandboxPolicy::default(),
+        )
+        .expect("windows should resolve");
+        assert_eq!(resolution.tier, Tier::WindowsPsec);
+    }
+
+    #[test]
+    fn windows_auto_uses_elevated_when_psec_is_missing() {
+        let availability = Availability {
+            psec: false,
+            elevated_provisioned: true,
+        };
+        let resolution = resolve(
+            Selection::Auto,
+            Platform::Windows,
+            availability,
+            &SandboxPolicy::default(),
+        )
+        .expect("windows should resolve");
+        assert_eq!(resolution.tier, Tier::WindowsElevated);
+        assert!(resolution.degraded.is_none());
+    }
+
+    #[test]
+    fn windows_auto_falls_back_to_restricted_and_warns() {
+        let resolution = resolve(
+            Selection::Auto,
+            Platform::Windows,
+            Availability::default(),
+            &SandboxPolicy::default(),
+        )
+        .expect("windows should resolve");
+        assert_eq!(resolution.tier, Tier::WindowsRestricted);
+        assert_eq!(resolution.degraded, Some(DegradedReason::NetworkProxyOnly));
+        assert_eq!(
+            resolution.capabilities.network,
+            NetworkEnforcement::ProxyOnly
+        );
+    }
+
+    #[test]
+    fn windows_standard_uses_restricted_when_unprovisioned() {
+        let resolution = resolve(
+            Selection::Standard,
+            Platform::Windows,
+            Availability::default(),
+            &SandboxPolicy::default(),
+        )
+        .expect("windows standard should resolve");
+        assert_eq!(resolution.tier, Tier::WindowsRestricted);
+    }
+
+    #[test]
+    fn psec_on_linux_is_rejected() {
+        let error = resolve(
+            Selection::Psec,
+            Platform::Linux,
+            Availability::default(),
+            &SandboxPolicy::default(),
+        )
+        .expect_err("psec is windows only");
+        assert!(error.to_string().contains("psec"));
+    }
+
+    #[test]
+    fn psec_without_support_is_rejected() {
+        let error = resolve(
+            Selection::Psec,
+            Platform::Windows,
+            Availability::default(),
+            &SandboxPolicy::default(),
+        )
+        .expect_err("psec needs support");
+        assert!(error.to_string().contains("psec"));
+    }
+
+    #[test]
+    fn requirements_follow_the_policy() {
+        let requirements = PolicyRequirements::from_policy(&policy_with_read_deny());
+        assert!(requirements.read_deny);
+        assert!(!requirements.write_deny);
+        assert!(requirements.network_control);
+    }
+
+    #[test]
+    fn capabilities_report_what_they_cannot_do() {
+        let restricted = Tier::WindowsRestricted.capabilities();
+        let requirements = PolicyRequirements {
+            read_deny: false,
+            write_deny: false,
+            network_control: true,
+        };
+        assert!(restricted.satisfies(&requirements));
+
+        let no_network = SandboxCapabilities {
+            network: NetworkEnforcement::None,
+            ..restricted
+        };
+        assert!(!no_network.satisfies(&requirements));
+    }
+}
