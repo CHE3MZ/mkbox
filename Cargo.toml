@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.90.0"
 license = "MIT"
+description = "Sandboxing for all platforms"
+repository = "https://github.com/CHE3MZ/mkbox"
 
 [dependencies]
 
