@@ -5,7 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Linux backend for mkbox: bubblewrap, seccomp, and Landlock."
+description = "Linux backend for mkbox."
+
+[dependencies]
+mkbox-core.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -5,6 +5,7 @@
 //! rest of the workspace can depend on it freely.
 
 pub mod backend;
+pub mod command;
 pub mod config;
 pub mod error;
 pub mod policy;
@@ -13,6 +14,7 @@ pub use backend::{
     Availability, DegradedReason, NetworkEnforcement, Platform, PolicyRequirements, Resolution,
     SandboxCapabilities, Selection as BackendSelection, Tier, resolve,
 };
+pub use command::{Command, PreparedCommand};
 pub use config::{
     BackendName, CONFIG_VERSION, Config, FilesystemConfig, NetworkConfig, ProfileConfig,
 };

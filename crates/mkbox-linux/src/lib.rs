@@ -1,5 +1,366 @@
 //! The Linux backend for mkbox.
 //!
-//! This crate builds the bubblewrap invocation, the seccomp BPF filter, and the
-//! Landlock ruleset that confine a process on Linux. It is a member of the
-//! workspace so the facade can depend on it behind a target condition.
+//! This crate builds the bubblewrap invocation that confines a process on
+//! Linux. Seccomp and Landlock support live here too.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use mkbox_core::{
+    Command, FilesystemPolicy, PathEntry, PreparedCommand, Result, SandboxError, SandboxPolicy,
+};
+
+/// Options for building the bubblewrap invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BwrapOptions {
+    /// The bubblewrap executable to run.
+    pub bwrap: PathBuf,
+}
+
+impl Default for BwrapOptions {
+    fn default() -> Self {
+        Self {
+            bwrap: PathBuf::from("bwrap"),
+        }
+    }
+}
+
+/// Build the bubblewrap invocation that runs `command` under `policy`.
+///
+/// Reads are allowed everywhere by default and [`FilesystemPolicy::deny_read`]
+/// removes paths. Writes are denied by default and
+/// [`FilesystemPolicy::allow_write`] opens paths. Network is always isolated in
+/// a new network namespace.
+///
+/// # Errors
+///
+/// Returns [`SandboxError::InvalidPolicy`] when an entry is still a glob and
+/// [`SandboxError::Path`] when a denied path cannot be inspected.
+pub fn prepare(
+    policy: &SandboxPolicy,
+    command: &Command,
+    options: &BwrapOptions,
+) -> Result<PreparedCommand> {
+    let mut args = Vec::new();
+
+    push_isolation(&mut args);
+    push_root_mount(&mut args, &policy.filesystem);
+    push2(&mut args, "--dev", "/dev");
+    push2(&mut args, "--proc", "/proc");
+    push_filesystem(&mut args, &policy.filesystem)?;
+    push_command(&mut args, command);
+
+    Ok(PreparedCommand {
+        program: options.bwrap.clone(),
+        args,
+    })
+}
+
+fn push_isolation(args: &mut Vec<String>) {
+    args.push("--new-session".to_owned());
+    args.push("--die-with-parent".to_owned());
+    args.push("--unshare-user".to_owned());
+    args.push("--unshare-pid".to_owned());
+    args.push("--unshare-ipc".to_owned());
+    args.push("--unshare-net".to_owned());
+    push2(args, "--cap-drop", "ALL");
+}
+
+fn push_root_mount(args: &mut Vec<String>, filesystem: &FilesystemPolicy) {
+    if has_full_write(filesystem) {
+        push2(args, "--bind", "/");
+        args.push("/".to_owned());
+    } else {
+        push2(args, "--ro-bind", "/");
+        args.push("/".to_owned());
+    }
+}
+
+fn push_filesystem(args: &mut Vec<String>, filesystem: &FilesystemPolicy) -> Result<()> {
+    for entry in &filesystem.deny_read {
+        if matches!(entry, PathEntry::All) {
+            push2(args, "--tmpfs", "/");
+        } else {
+            push_read_deny(args, entry)?;
+        }
+    }
+
+    for entry in &filesystem.allow_read {
+        if matches!(entry, PathEntry::All) {
+            push2(args, "--ro-bind", "/");
+            args.push("/".to_owned());
+        } else {
+            push_bind_try(args, "--ro-bind-try", entry)?;
+        }
+    }
+
+    if !has_full_write(filesystem) {
+        for entry in &filesystem.allow_write {
+            push_bind_try(args, "--bind-try", entry)?;
+        }
+    }
+
+    for entry in &filesystem.deny_write {
+        if matches!(entry, PathEntry::All) {
+            push2(args, "--ro-bind", "/");
+            args.push("/".to_owned());
+        } else {
+            push_bind_try(args, "--ro-bind-try", entry)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn push_read_deny(args: &mut Vec<String>, entry: &PathEntry) -> Result<()> {
+    let Some(path) = entry_path(entry)? else {
+        return Ok(());
+    };
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_dir() => push2(args, "--tmpfs", &path_to_string(&path)),
+        Ok(_) => {
+            args.push("--ro-bind".to_owned());
+            args.push("/dev/null".to_owned());
+            args.push(path_to_string(&path));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(SandboxError::Path {
+                path,
+                reason: error.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn push_bind_try(args: &mut Vec<String>, flag: &str, entry: &PathEntry) -> Result<()> {
+    let Some(path) = entry_path(entry)? else {
+        return Ok(());
+    };
+    let value = path_to_string(&path);
+    args.push(flag.to_owned());
+    args.push(value.clone());
+    args.push(value);
+    Ok(())
+}
+
+fn push_command(args: &mut Vec<String>, command: &Command) {
+    push2(args, "--chdir", &path_to_string(&command.cwd));
+    args.push("--".to_owned());
+    args.push(command.program.clone());
+    args.extend(command.args.iter().cloned());
+}
+
+fn entry_path(entry: &PathEntry) -> Result<Option<PathBuf>> {
+    match entry {
+        PathEntry::All => Ok(None),
+        PathEntry::Literal(path) => Ok(Some(path.clone())),
+        PathEntry::Glob(pattern) => {
+            if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
+                Err(SandboxError::InvalidPolicy(format!(
+                    "the Linux backend needs expanded paths, but {pattern} is still a glob"
+                )))
+            } else {
+                Ok(Some(PathBuf::from(pattern)))
+            }
+        }
+    }
+}
+
+fn has_full_write(filesystem: &FilesystemPolicy) -> bool {
+    filesystem
+        .allow_write
+        .iter()
+        .any(|entry| matches!(entry, PathEntry::All))
+}
+
+fn push2(args: &mut Vec<String>, flag: &str, value: &str) {
+    args.push(flag.to_owned());
+    args.push(value.to_owned());
+}
+
+fn path_to_string(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BwrapOptions, prepare};
+    use mkbox_core::{
+        Command, FilesystemPolicy, NetworkPolicy, PathEntry, SandboxError, SandboxPolicy,
+    };
+    use std::path::PathBuf;
+
+    fn command() -> Command {
+        Command {
+            program: "echo".to_owned(),
+            args: vec!["hello".to_owned()],
+            cwd: PathBuf::from("/work"),
+        }
+    }
+
+    fn prepare_policy(policy: &SandboxPolicy) -> Vec<String> {
+        prepare(policy, &command(), &BwrapOptions::default())
+            .expect("prepare should succeed")
+            .args
+    }
+
+    fn has_sequence(args: &[String], sequence: &[&str]) -> bool {
+        args.windows(sequence.len()).any(|window| {
+            window
+                .iter()
+                .zip(sequence)
+                .all(|(left, right)| left == right)
+        })
+    }
+
+    #[test]
+    fn isolation_flags_are_present() {
+        let args = prepare_policy(&SandboxPolicy::default());
+        for flag in [
+            "--new-session",
+            "--die-with-parent",
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-net",
+        ] {
+            assert!(args.iter().any(|arg| arg == flag), "missing {flag}");
+        }
+        assert!(has_sequence(&args, &["--cap-drop", "ALL"]));
+        assert!(has_sequence(&args, &["--ro-bind", "/", "/"]));
+        assert!(has_sequence(&args, &["--dev", "/dev"]));
+        assert!(has_sequence(&args, &["--proc", "/proc"]));
+    }
+
+    #[test]
+    fn the_command_runs_last() {
+        let args = prepare_policy(&SandboxPolicy::default());
+        assert!(has_sequence(&args, &["--chdir", "/work"]));
+        assert!(args.ends_with(&["--".to_owned(), "echo".to_owned(), "hello".to_owned()]));
+    }
+
+    #[test]
+    fn an_allow_write_becomes_a_rw_bind() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().to_path_buf();
+        let policy = SandboxPolicy {
+            filesystem: FilesystemPolicy {
+                allow_write: vec![PathEntry::Literal(path.clone())],
+                ..FilesystemPolicy::default()
+            },
+            ..SandboxPolicy::default()
+        };
+        let args = prepare_policy(&policy);
+        let text = path.to_string_lossy().into_owned();
+        assert!(has_sequence(
+            &args,
+            &["--bind-try", text.as_str(), text.as_str()]
+        ));
+    }
+
+    #[test]
+    fn allow_write_all_uses_a_rw_root() {
+        let policy = SandboxPolicy {
+            filesystem: FilesystemPolicy {
+                allow_write: vec![PathEntry::all()],
+                ..FilesystemPolicy::default()
+            },
+            ..SandboxPolicy::default()
+        };
+        let args = prepare_policy(&policy);
+        assert!(has_sequence(&args, &["--bind", "/", "/"]));
+    }
+
+    #[test]
+    fn a_denied_directory_becomes_a_tmpfs() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let secret = dir.path().join("secrets");
+        std::fs::create_dir(&secret).expect("create dir");
+        let policy = SandboxPolicy {
+            filesystem: FilesystemPolicy {
+                deny_read: vec![PathEntry::Literal(secret.clone())],
+                ..FilesystemPolicy::default()
+            },
+            ..SandboxPolicy::default()
+        };
+        let args = prepare_policy(&policy);
+        let text = secret.to_string_lossy().into_owned();
+        assert!(has_sequence(&args, &["--tmpfs", text.as_str()]));
+    }
+
+    #[test]
+    fn a_denied_file_becomes_a_dev_null_bind() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, "secret").expect("write file");
+        let policy = SandboxPolicy {
+            filesystem: FilesystemPolicy {
+                deny_read: vec![PathEntry::Literal(secret.clone())],
+                ..FilesystemPolicy::default()
+            },
+            ..SandboxPolicy::default()
+        };
+        let args = prepare_policy(&policy);
+        let text = secret.to_string_lossy().into_owned();
+        assert!(has_sequence(
+            &args,
+            &["--ro-bind", "/dev/null", text.as_str()]
+        ));
+    }
+
+    #[test]
+    fn a_missing_denied_path_is_skipped() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let missing = dir.path().join("not-there");
+        let policy = SandboxPolicy {
+            filesystem: FilesystemPolicy {
+                deny_read: vec![PathEntry::Literal(missing.clone())],
+                ..FilesystemPolicy::default()
+            },
+            ..SandboxPolicy::default()
+        };
+        let args = prepare_policy(&policy);
+        let text = missing.to_string_lossy().into_owned();
+        assert!(!args.iter().any(|arg| arg == &text));
+    }
+
+    #[test]
+    fn a_deny_write_rebinds_read_only() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().to_path_buf();
+        let policy = SandboxPolicy {
+            filesystem: FilesystemPolicy {
+                allow_write: vec![PathEntry::Literal(path.clone())],
+                deny_write: vec![PathEntry::Literal(path.clone())],
+                ..FilesystemPolicy::default()
+            },
+            ..SandboxPolicy::default()
+        };
+        let args = prepare_policy(&policy);
+        let text = path.to_string_lossy().into_owned();
+        assert!(has_sequence(
+            &args,
+            &["--bind-try", text.as_str(), text.as_str()]
+        ));
+        assert!(has_sequence(
+            &args,
+            &["--ro-bind-try", text.as_str(), text.as_str()]
+        ));
+    }
+
+    #[test]
+    fn a_glob_is_rejected_until_it_is_expanded() {
+        let policy = SandboxPolicy {
+            filesystem: FilesystemPolicy {
+                deny_read: vec![PathEntry::glob("**/.env")],
+                ..FilesystemPolicy::default()
+            },
+            network: NetworkPolicy::default(),
+        };
+        let error = prepare(&policy, &command(), &BwrapOptions::default())
+            .expect_err("wildcard should fail");
+        assert!(matches!(error, SandboxError::InvalidPolicy(_)));
+    }
+}

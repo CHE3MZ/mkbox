@@ -266,6 +266,10 @@ dependencies = [
 [[package]]
 name = "mkbox-linux"
 version = "0.1.0"
+dependencies = [
+ "mkbox-core",
+ "tempfile",
+]
 
 [[package]]
 name = "mkbox-macos"
