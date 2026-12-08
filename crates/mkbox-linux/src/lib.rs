@@ -15,14 +15,25 @@ use mkbox_core::{
 pub struct BwrapOptions {
     /// The bubblewrap executable to run.
     pub bwrap: PathBuf,
+    /// The hardening helper to run inside the sandbox, if it is installed.
+    pub apply_helper: Option<PathBuf>,
 }
 
 impl Default for BwrapOptions {
     fn default() -> Self {
         Self {
             bwrap: PathBuf::from("bwrap"),
+            apply_helper: None,
         }
     }
+}
+
+/// Find the hardening helper next to the running executable.
+#[must_use]
+pub fn locate_apply_helper() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let candidate = executable.parent()?.join("mkbox-linux-apply");
+    candidate.is_file().then_some(candidate)
 }
 
 /// Build the bubblewrap invocation that runs `command` under `policy`.
@@ -48,7 +59,12 @@ pub fn prepare(
     push2(&mut args, "--dev", "/dev");
     push2(&mut args, "--proc", "/proc");
     push_filesystem(&mut args, &policy.filesystem)?;
-    push_command(&mut args, command);
+    push_command(
+        &mut args,
+        command,
+        &policy.filesystem,
+        options.apply_helper.as_deref(),
+    );
 
     Ok(PreparedCommand {
         program: options.bwrap.clone(),
@@ -77,6 +93,21 @@ fn push_root_mount(args: &mut Vec<String>, filesystem: &FilesystemPolicy) {
 }
 
 fn push_filesystem(args: &mut Vec<String>, filesystem: &FilesystemPolicy) -> Result<()> {
+    if !has_full_write(filesystem) {
+        for entry in &filesystem.allow_write {
+            push_bind_try(args, "--bind-try", entry)?;
+        }
+    }
+
+    for entry in &filesystem.deny_write {
+        if matches!(entry, PathEntry::All) {
+            push2(args, "--ro-bind", "/");
+            args.push("/".to_owned());
+        } else {
+            push_bind_try(args, "--ro-bind-try", entry)?;
+        }
+    }
+
     for entry in &filesystem.deny_read {
         if matches!(entry, PathEntry::All) {
             push2(args, "--tmpfs", "/");
@@ -86,21 +117,6 @@ fn push_filesystem(args: &mut Vec<String>, filesystem: &FilesystemPolicy) -> Res
     }
 
     for entry in &filesystem.allow_read {
-        if matches!(entry, PathEntry::All) {
-            push2(args, "--ro-bind", "/");
-            args.push("/".to_owned());
-        } else {
-            push_bind_try(args, "--ro-bind-try", entry)?;
-        }
-    }
-
-    if !has_full_write(filesystem) {
-        for entry in &filesystem.allow_write {
-            push_bind_try(args, "--bind-try", entry)?;
-        }
-    }
-
-    for entry in &filesystem.deny_write {
         if matches!(entry, PathEntry::All) {
             push2(args, "--ro-bind", "/");
             args.push("/".to_owned());
@@ -145,9 +161,25 @@ fn push_bind_try(args: &mut Vec<String>, flag: &str, entry: &PathEntry) -> Resul
     Ok(())
 }
 
-fn push_command(args: &mut Vec<String>, command: &Command) {
+fn push_command(
+    args: &mut Vec<String>,
+    command: &Command,
+    filesystem: &FilesystemPolicy,
+    helper: Option<&Path>,
+) {
     push2(args, "--chdir", &path_to_string(&command.cwd));
     args.push("--".to_owned());
+    if let Some(helper) = helper {
+        args.push(path_to_string(helper));
+        for entry in &filesystem.allow_write {
+            match entry {
+                PathEntry::All => push2(args, "--allow-write", "/"),
+                PathEntry::Literal(path) => push2(args, "--allow-write", &path_to_string(path)),
+                PathEntry::Glob(_) => {}
+            }
+        }
+        args.push("--".to_owned());
+    }
     args.push(command.program.clone());
     args.extend(command.args.iter().cloned());
 }
@@ -207,7 +239,11 @@ mod tests {
     }
 
     fn has_sequence(args: &[String], sequence: &[&str]) -> bool {
-        args.windows(sequence.len()).any(|window| {
+        position(args, sequence).is_some()
+    }
+
+    fn position(args: &[String], sequence: &[&str]) -> Option<usize> {
+        args.windows(sequence.len()).position(|window| {
             window
                 .iter()
                 .zip(sequence)
@@ -362,5 +398,63 @@ mod tests {
         let error = prepare(&policy, &command(), &BwrapOptions::default())
             .expect_err("wildcard should fail");
         assert!(matches!(error, SandboxError::InvalidPolicy(_)));
+    }
+
+    #[test]
+    fn a_read_deny_masks_after_a_write_allowed_parent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_path_buf();
+        let secret = root.join("secret.txt");
+        std::fs::write(&secret, "secret").expect("write file");
+        let policy = SandboxPolicy {
+            filesystem: FilesystemPolicy {
+                allow_write: vec![PathEntry::Literal(root.clone())],
+                deny_read: vec![PathEntry::Literal(secret.clone())],
+                ..FilesystemPolicy::default()
+            },
+            ..SandboxPolicy::default()
+        };
+        let args = prepare_policy(&policy);
+        let root_text = root.to_string_lossy().into_owned();
+        let secret_text = secret.to_string_lossy().into_owned();
+        let bind = position(
+            &args,
+            &["--bind-try", root_text.as_str(), root_text.as_str()],
+        )
+        .expect("write bind should be present");
+        let mask = position(&args, &["--ro-bind", "/dev/null", secret_text.as_str()])
+            .expect("read mask should be present");
+        assert!(bind < mask);
+    }
+
+    #[test]
+    fn the_hardening_helper_is_used_when_present() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().to_path_buf();
+        let policy = SandboxPolicy {
+            filesystem: FilesystemPolicy {
+                allow_write: vec![PathEntry::Literal(path.clone())],
+                ..FilesystemPolicy::default()
+            },
+            ..SandboxPolicy::default()
+        };
+        let options = BwrapOptions {
+            bwrap: PathBuf::from("bwrap"),
+            apply_helper: Some(PathBuf::from("/usr/bin/mkbox-linux-apply")),
+        };
+        let prepared = prepare(&policy, &command(), &options).expect("prepare should succeed");
+        let text = path.to_string_lossy().into_owned();
+        assert!(has_sequence(
+            &prepared.args,
+            &[
+                "--",
+                "/usr/bin/mkbox-linux-apply",
+                "--allow-write",
+                text.as_str(),
+                "--",
+                "echo",
+                "hello",
+            ],
+        ));
     }
 }

@@ -242,4 +242,20 @@ mod tests {
         let resolved = resolve_filesystem(&policy, &context).expect("resolve should succeed");
         assert_eq!(resolved.deny_read, Vec::<PathEntry>::new());
     }
+
+    #[test]
+    fn a_glob_matches_a_file_at_the_top_level() {
+        let root = tempfile::tempdir().expect("temp dir");
+        std::fs::write(root.path().join(".env"), "").expect("write file");
+        let context = ResolveContext {
+            workdir: root.path().to_path_buf(),
+            home: None,
+        };
+        let policy = FilesystemPolicy {
+            deny_read: vec![PathEntry::glob("**/.env")],
+            ..FilesystemPolicy::default()
+        };
+        let resolved = resolve_filesystem(&policy, &context).expect("resolve should succeed");
+        assert_eq!(resolved.deny_read.len(), 1);
+    }
 }
