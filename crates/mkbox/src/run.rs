@@ -101,12 +101,12 @@ fn spawn_linux(
     resolution: Resolution,
 ) -> Result<SandboxedProcess> {
     let prepared = mkbox_linux::prepare(policy, command, &mkbox_linux::BwrapOptions::default())?;
-    spawn_prepared(prepared, resolution)
+    spawn_prepared(&prepared, resolution)
 }
 
 #[cfg(target_os = "linux")]
 fn spawn_prepared(
-    prepared: mkbox_core::PreparedCommand,
+    prepared: &mkbox_core::PreparedCommand,
     resolution: Resolution,
 ) -> Result<SandboxedProcess> {
     let child = std::process::Command::new(&prepared.program)
