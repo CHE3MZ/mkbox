@@ -8,7 +8,7 @@ pub mod error;
 pub mod policy;
 
 pub use error::{Result, SandboxError};
-pub use policy::{FilesystemPolicy, PathEntry};
+pub use policy::{DomainRule, FilesystemPolicy, NetworkPolicy, PathEntry, SandboxPolicy};
 
 /// The version of the mkbox crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
