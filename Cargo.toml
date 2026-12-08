@@ -19,9 +19,14 @@ description = "Sandboxing for all platforms"
 repository = "https://github.com/CHE3MZ/mkbox"
 
 [workspace.dependencies]
+clap = { version = "4.5", features = ["derive"] }
 mkbox = { version = "0.1.0", path = "crates/mkbox" }
 mkbox-core = { version = "0.1.0", path = "crates/mkbox-core" }
 serde = { version = "1.0", features = ["derive"] }
+serde-saphyr = { version = "3.0", default-features = false, features = [
+  "deserialize",
+] }
+serde_json = "1.0"
 thiserror = "2.0"
 
 [workspace.lints.rust]

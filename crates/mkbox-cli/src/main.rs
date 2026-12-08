@@ -1,23 +1,406 @@
 //! The mkbox command line interface.
 
-fn main() {
-    print!("{}", banner());
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, ValueEnum};
+use mkbox::{Availability, BackendSelection, Config, Platform, resolve};
+
+/// The config mkbox writes when asked to create a new one.
+const DEFAULT_CONFIG: &str = r#"version: 1
+backend: auto
+
+filesystem:
+  deny_read:
+    - "~/.ssh"
+    - "~/.aws"
+    - "**/.env"
+  allow_read: []
+  allow_write:
+    - "."
+  deny_write:
+    - ".git/hooks"
+    - ".git/config"
+
+network:
+  allowed_domains: []
+  denied_domains: []
+  allow_local_binding: false
+  allow_unix_sockets: []
+"#;
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(&cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("mkbox: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
-/// The first line mkbox prints when it runs.
-fn banner() -> String {
-    let version = mkbox::VERSION;
-    format!("mkbox {version}\n")
+/// Run commands in a sandbox.
+#[derive(Debug, Parser)]
+#[command(name = "mkbox", version, about = "Run commands in a sandbox")]
+#[allow(clippy::struct_excessive_bools)]
+struct Cli {
+    /// Show verbose logging text.
+    #[arg(short = 'v', long)]
+    verbose: bool,
+
+    /// Backend for the sandbox.
+    #[arg(short = 'b', long, value_enum)]
+    backend: Option<BackendArg>,
+
+    /// Path to the config file.
+    #[arg(short = 'c', long)]
+    config: Option<PathBuf>,
+
+    /// The working directory for the sandbox.
+    #[arg(short = 'd', long)]
+    dir: Option<PathBuf>,
+
+    /// Use a JSON output format.
+    #[arg(short = 'j', long)]
+    json: bool,
+
+    /// Profile for the sandbox.
+    #[arg(short = 'p', long)]
+    profile: Option<String>,
+
+    /// Timeout duration in seconds.
+    #[arg(short = 't', long)]
+    timeout: Option<u64>,
+
+    /// Show the OS elevation status and health.
+    #[arg(short = 'H', long)]
+    health: bool,
+
+    /// Run the setup for the OS.
+    #[arg(short = 'S', long)]
+    setup: bool,
+
+    /// Create a new mkbox config file.
+    #[arg(short = 'I', long)]
+    init: bool,
+
+    /// The command to run.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    command: Vec<String>,
+}
+
+/// The backend as written on the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum BackendArg {
+    /// Pick the strongest backend the host supports.
+    Auto,
+    /// The standard backend for the platform.
+    Standard,
+    /// The Windows PSEC backend.
+    Psec,
+}
+
+impl From<BackendArg> for BackendSelection {
+    fn from(value: BackendArg) -> Self {
+        match value {
+            BackendArg::Auto => Self::Auto,
+            BackendArg::Standard => Self::Standard,
+            BackendArg::Psec => Self::Psec,
+        }
+    }
+}
+
+/// The action the caller asked for, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Health,
+    Setup,
+    Init,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum CliError {
+    #[error("{0}")]
+    Usage(String),
+    #[error("could not parse {path}: {reason}")]
+    Config { path: String, reason: String },
+    #[error("could not read {path}: {source}")]
+    Read {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error("could not write {path}: {source}")]
+    Write {
+        path: String,
+        source: std::io::Error,
+    },
+    #[error(transparent)]
+    Sandbox(#[from] mkbox::SandboxError),
+    #[error("not implemented yet: {0}")]
+    NotImplemented(String),
+}
+
+fn run(cli: &Cli) -> Result<(), CliError> {
+    match selected_action(cli)? {
+        Some(Action::Health) => health(cli),
+        Some(Action::Setup) => setup(),
+        Some(Action::Init) => init(cli),
+        None => run_command(cli),
+    }
+}
+
+fn selected_action(cli: &Cli) -> Result<Option<Action>, CliError> {
+    let mut chosen = None;
+    for (enabled, action) in [
+        (cli.health, Action::Health),
+        (cli.setup, Action::Setup),
+        (cli.init, Action::Init),
+    ] {
+        if enabled {
+            if chosen.is_some() {
+                return Err(CliError::Usage("run only one action at a time".to_owned()));
+            }
+            chosen = Some(action);
+        }
+    }
+
+    if chosen.is_some() && !cli.command.is_empty() {
+        return Err(CliError::Usage(
+            "an action cannot be combined with a command".to_owned(),
+        ));
+    }
+    if chosen.is_none() && cli.command.is_empty() {
+        return Err(CliError::Usage(
+            "no command given and no action selected".to_owned(),
+        ));
+    }
+    Ok(chosen)
+}
+
+fn health(cli: &Cli) -> Result<(), CliError> {
+    let config = load_config(cli)?;
+    let policy = config.policy(cli.profile.as_deref())?;
+    let selection = selection(cli, &config);
+    let platform = Platform::current();
+    let availability = Availability::default();
+    let resolution = resolve(selection, platform, availability, &policy)?;
+
+    if cli.json {
+        let payload = serde_json::json!({
+            "platform": format!("{platform:?}"),
+            "selection": format!("{selection:?}"),
+            "tier": format!("{:?}", resolution.tier),
+            "degraded": resolution.degraded.map(|reason| format!("{reason:?}")),
+            "capabilities": {
+                "read_deny": resolution.capabilities.fs_read_deny,
+                "write_deny": resolution.capabilities.fs_write_deny,
+                "network": format!("{:?}", resolution.capabilities.network),
+                "needs_provisioning": resolution.capabilities.needs_provisioning,
+            },
+        });
+        println!("{payload}");
+    } else {
+        println!("platform: {platform:?}");
+        println!("selection: {selection:?}");
+        println!("tier: {:?}", resolution.tier);
+        println!("network: {:?}", resolution.capabilities.network);
+        println!(
+            "needs provisioning: {}",
+            resolution.capabilities.needs_provisioning
+        );
+        if let Some(reason) = resolution.degraded {
+            println!("degraded: {reason:?}");
+        }
+    }
+    Ok(())
+}
+
+fn setup() -> Result<(), CliError> {
+    match Platform::current() {
+        Platform::Windows => Err(CliError::NotImplemented(
+            "the Windows administrator setup is not implemented yet".to_owned(),
+        )),
+        Platform::Linux | Platform::Macos => {
+            println!("nothing to set up on this platform");
+            Ok(())
+        }
+    }
+}
+
+fn init(cli: &Cli) -> Result<(), CliError> {
+    let path = config_path(cli);
+    if path.exists() {
+        return Err(CliError::Usage(format!(
+            "{} already exists",
+            path.display()
+        )));
+    }
+    std::fs::write(&path, DEFAULT_CONFIG).map_err(|source| CliError::Write {
+        path: path.display().to_string(),
+        source,
+    })?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+fn run_command(cli: &Cli) -> Result<(), CliError> {
+    let config = load_config(cli)?;
+    let policy = config.policy(cli.profile.as_deref())?;
+    let selection = selection(cli, &config);
+    let platform = Platform::current();
+    let availability = Availability::default();
+    let resolution = resolve(selection, platform, availability, &policy)?;
+
+    let workdir = cli.dir.clone().unwrap_or_else(|| PathBuf::from("."));
+    let command = cli.command.join(" ");
+
+    if cli.verbose {
+        eprintln!(
+            "mkbox: platform={platform:?} tier={:?} workdir={} timeout={:?}",
+            resolution.tier,
+            workdir.display(),
+            cli.timeout,
+        );
+    }
+
+    Err(CliError::NotImplemented(format!(
+        "the {:?} backend cannot run commands yet (would run \"{command}\")",
+        resolution.tier
+    )))
+}
+
+fn selection(cli: &Cli, config: &Config) -> BackendSelection {
+    cli.backend
+        .map_or_else(|| config.selection(), BackendSelection::from)
+}
+
+fn config_path(cli: &Cli) -> PathBuf {
+    cli.config
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(".mkbox.yml"))
+}
+
+fn load_config(cli: &Cli) -> Result<Config, CliError> {
+    let path = config_path(cli);
+    let explicit = cli.config.is_some();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_saphyr::from_str(&text).map_err(|error| CliError::Config {
+            path: path.display().to_string(),
+            reason: error.to_string(),
+        }),
+        Err(error) if error.kind() == ErrorKind::NotFound && !explicit => Ok(Config::default()),
+        Err(source) => Err(CliError::Read {
+            path: path.display().to_string(),
+            source,
+        }),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::banner;
+    use super::{Cli, CliError, DEFAULT_CONFIG, run};
+    use clap::Parser;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(args).expect("args should parse")
+    }
 
     #[test]
-    fn banner_names_the_tool_and_version() {
-        let text = banner();
-        assert!(text.starts_with("mkbox "));
-        assert!(text.contains(mkbox::VERSION));
+    fn parses_a_command() {
+        let cli = parse(&["mkbox", "echo", "hi"]);
+        assert_eq!(cli.command.join(" "), "echo hi");
+    }
+
+    #[test]
+    fn parses_an_action() {
+        let cli = parse(&["mkbox", "--health"]);
+        assert!(cli.health);
+        assert_eq!(cli.command, Vec::<String>::new());
+    }
+
+    #[test]
+    fn rejects_two_actions() {
+        let cli = parse(&["mkbox", "--health", "--setup"]);
+        assert!(matches!(run(&cli), Err(CliError::Usage(_))));
+    }
+
+    #[test]
+    fn rejects_an_action_with_a_command() {
+        let cli = parse(&["mkbox", "--health", "echo"]);
+        assert!(matches!(run(&cli), Err(CliError::Usage(_))));
+    }
+
+    #[test]
+    fn rejects_no_command_and_no_action() {
+        let cli = parse(&["mkbox"]);
+        assert!(matches!(run(&cli), Err(CliError::Usage(_))));
+    }
+
+    #[test]
+    fn health_succeeds() {
+        let cli = parse(&["mkbox", "--health", "--json"]);
+        assert!(run(&cli).is_ok());
+    }
+
+    #[test]
+    fn init_writes_a_parseable_config() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(".mkbox.yml");
+        let path_arg = path.to_str().expect("utf-8 path").to_owned();
+        let cli = parse(&["mkbox", "--init", "--config", &path_arg]);
+        run(&cli).expect("init should succeed");
+
+        let text = std::fs::read_to_string(&path).expect("config written");
+        assert_eq!(text, DEFAULT_CONFIG);
+        let _config: mkbox::Config = serde_saphyr::from_str(&text).expect("config parses");
+    }
+
+    #[test]
+    fn init_refuses_to_overwrite() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(".mkbox.yml");
+        let path_arg = path.to_str().expect("utf-8 path").to_owned();
+        let cli = parse(&["mkbox", "--init", "--config", &path_arg]);
+        run(&cli).expect("first init should succeed");
+        assert!(matches!(run(&cli), Err(CliError::Usage(_))));
+    }
+
+    #[test]
+    fn a_bad_config_is_reported() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(".mkbox.yml");
+        std::fs::write(&path, "version: 1\nbogus: true\n").expect("write config");
+        let path_arg = path.to_str().expect("utf-8 path").to_owned();
+        let cli = parse(&["mkbox", "--health", "--config", &path_arg]);
+        assert!(matches!(run(&cli), Err(CliError::Config { .. })));
+    }
+
+    #[test]
+    fn a_missing_explicit_config_is_reported() {
+        let cli = parse(&["mkbox", "--health", "--config", "does-not-exist.yml"]);
+        assert!(matches!(run(&cli), Err(CliError::Read { .. })));
+    }
+
+    #[test]
+    fn a_command_reports_not_implemented() {
+        let cli = parse(&["mkbox", "-v", "echo", "hi"]);
+        assert!(matches!(run(&cli), Err(CliError::NotImplemented(_))));
+    }
+
+    #[test]
+    fn setup_matches_the_platform() {
+        let cli = parse(&["mkbox", "--setup"]);
+        #[cfg(windows)]
+        assert!(matches!(run(&cli), Err(CliError::NotImplemented(_))));
+        #[cfg(not(windows))]
+        assert!(run(&cli).is_ok());
+    }
+
+    #[test]
+    fn psec_without_support_is_rejected() {
+        let cli = parse(&["mkbox", "--health", "--backend", "psec"]);
+        assert!(matches!(run(&cli), Err(CliError::Sandbox(_))));
     }
 }

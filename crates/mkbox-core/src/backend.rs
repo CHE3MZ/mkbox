@@ -25,6 +25,25 @@ pub enum Platform {
     Windows,
 }
 
+impl Platform {
+    /// The platform this process is running on.
+    #[must_use]
+    pub fn current() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            Self::Linux
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Self::Macos
+        }
+        #[cfg(windows)]
+        {
+            Self::Windows
+        }
+    }
+}
+
 /// What the host can currently provide, discovered at runtime.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Availability {
@@ -389,5 +408,15 @@ mod tests {
             ..restricted
         };
         assert!(!no_network.satisfies(&requirements));
+    }
+
+    #[test]
+    fn current_platform_matches_the_target() {
+        #[cfg(target_os = "linux")]
+        assert_eq!(Platform::current(), Platform::Linux);
+        #[cfg(target_os = "macos")]
+        assert_eq!(Platform::current(), Platform::Macos);
+        #[cfg(windows)]
+        assert_eq!(Platform::current(), Platform::Windows);
     }
 }
