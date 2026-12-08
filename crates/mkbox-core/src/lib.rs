@@ -9,6 +9,7 @@ pub mod command;
 pub mod config;
 pub mod error;
 pub mod policy;
+pub mod resolve;
 
 pub use backend::{
     Availability, DegradedReason, NetworkEnforcement, Platform, PolicyRequirements, Resolution,
@@ -20,6 +21,7 @@ pub use config::{
 };
 pub use error::{Result, SandboxError};
 pub use policy::{DomainRule, FilesystemPolicy, NetworkPolicy, PathEntry, SandboxPolicy};
+pub use resolve::{ResolveContext, resolve_filesystem, resolve_policy};
 
 /// The version of the mkbox crate family.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -100,7 +100,9 @@ fn spawn_linux(
     command: &Command,
     resolution: Resolution,
 ) -> Result<SandboxedProcess> {
-    let prepared = mkbox_linux::prepare(policy, command, &mkbox_linux::BwrapOptions::default())?;
+    let context = mkbox_core::ResolveContext::new(command.cwd.clone());
+    let resolved = mkbox_core::resolve_policy(policy, &context)?;
+    let prepared = mkbox_linux::prepare(&resolved, command, &mkbox_linux::BwrapOptions::default())?;
     spawn_prepared(&prepared, resolution)
 }
 
