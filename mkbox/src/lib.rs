@@ -1,0 +1,12 @@
+//! mkbox runs processes under operating system native confinement.
+//!
+//! You describe what a process may do with a policy, and mkbox picks the
+//! strongest backend the host can run. Filesystem and network rules are
+//! enforced by the platform rather than by trusting the process itself.
+
+pub mod error;
+
+pub use error::{Result, SandboxError};
+
+/// The version of the mkbox crate.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,5 +1,8 @@
-[package]
-name = "mkbox"
+[workspace]
+resolver = "3"
+members = ["mkbox", "mkbox-cli"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90.0"
@@ -7,12 +10,14 @@ license = "MIT"
 description = "Sandboxing for all platforms"
 repository = "https://github.com/CHE3MZ/mkbox"
 
-[dependencies]
+[workspace.dependencies]
+mkbox = { version = "0.1.0", path = "mkbox" }
+thiserror = "2.0"
 
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }
 suspicious = { level = "deny", priority = -1 }
 perf = { level = "deny", priority = -1 }

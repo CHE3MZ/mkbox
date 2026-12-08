@@ -2,7 +2,6 @@
 set -eu
 
 # Configuration
-PACKAGE="mkbox"
 MANIFEST="Cargo.toml"
 LOCKFILE="Cargo.lock"
 
@@ -32,7 +31,7 @@ cleanup() {
 
 trap cleanup EXIT HUP INT TERM
 
-# Update Cargo.toml
+# The workspace keeps one version in Cargo.toml under [workspace.package].
 if ! sed -E \
 	"s/^version = \"[0-9]+\.[0-9]+\.[0-9]+\"/version = \"$NEW_VERSION\"/" \
 	"$MANIFEST" >"$MANIFEST_TMP"; then
@@ -40,30 +39,32 @@ if ! sed -E \
 	exit 1
 fi
 
-# Update only the requested package in Cargo.lock
-awk -v package="$PACKAGE" -v version="$NEW_VERSION" '
+# Every workspace crate shares that version, so update each mkbox package in
+# the lockfile. This matches mkbox and mkbox-* and leaves other packages alone.
+awk -v version="$NEW_VERSION" '
     /^\[\[package\]\]/ {
-        is_target = 0
+        in_workspace = 0
     }
 
-    $0 == "name = \"" package "\"" {
-        is_target = 1
+    /^name = "mkbox(-[a-z]+)?"$/ {
+        in_workspace = 1
     }
 
-    is_target && /^version = "[^"]+"$/ {
+    in_workspace && /^version = "[^"]+"$/ {
         sub(/"[^"]+"$/, "\"" version "\"")
         updated++
+        in_workspace = 0
     }
 
     { print }
 
     END {
-        if (updated != 1) {
+        if (updated < 1) {
             exit 1
         }
     }
 ' "$LOCKFILE" >"$LOCKFILE_TMP" || {
-	echo "Error: could not find exactly one $PACKAGE package in $LOCKFILE."
+	echo "Error: could not find a mkbox package in $LOCKFILE."
 	exit 1
 }
 
@@ -73,7 +74,7 @@ mv "$LOCKFILE_TMP" "$LOCKFILE"
 
 trap - EXIT HUP INT TERM
 
-echo "Successfully updated $PACKAGE to version $NEW_VERSION."
+echo "Successfully updated mkbox packages to version $NEW_VERSION."
 
 # Commit release
 git add "$MANIFEST" "$LOCKFILE"
@@ -82,4 +83,4 @@ git commit -m "chore: release $NEW_VERSION_WITH_V"
 
 git push
 
-echo "Successfully released $PACKAGE $NEW_VERSION."
+echo "Successfully released mkbox $NEW_VERSION."
