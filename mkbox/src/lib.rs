@@ -5,8 +5,10 @@
 //! enforced by the platform rather than by trusting the process itself.
 
 pub mod error;
+pub mod policy;
 
 pub use error::{Result, SandboxError};
+pub use policy::{FilesystemPolicy, PathEntry};
 
 /// The version of the mkbox crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
