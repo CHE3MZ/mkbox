@@ -7,6 +7,13 @@ license.workspace = true
 repository.workspace = true
 description = "Windows backend for mkbox: restricted token, elevated account, and PSEC."
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Threading",
+] }
+
 # The Windows security APIs are unsafe, so this crate allows unsafe code. Every
 # other crate inherits the workspace deny. Cargo does not let a crate inherit
 # the workspace lints and override one of them at the same time, so the lints
