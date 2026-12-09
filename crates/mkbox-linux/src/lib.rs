@@ -17,6 +17,19 @@ pub struct BwrapOptions {
     pub bwrap: PathBuf,
     /// The hardening helper to run inside the sandbox, if it is installed.
     pub apply_helper: Option<PathBuf>,
+    /// The proxy socket to relay through, if network egress is allowed.
+    pub proxy: Option<ProxySocket>,
+}
+
+/// A Unix socket the sandbox reaches its proxy through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxySocket {
+    /// The socket path on the host.
+    pub host_path: PathBuf,
+    /// The path the socket is mounted at inside the sandbox.
+    pub sandbox_path: String,
+    /// The TCP port the in-sandbox relay listens on.
+    pub port: u16,
 }
 
 impl Default for BwrapOptions {
@@ -24,6 +37,7 @@ impl Default for BwrapOptions {
         Self {
             bwrap: PathBuf::from("bwrap"),
             apply_helper: None,
+            proxy: None,
         }
     }
 }
@@ -59,11 +73,15 @@ pub fn prepare(
     push2(&mut args, "--dev", "/dev");
     push2(&mut args, "--proc", "/proc");
     push_filesystem(&mut args, &policy.filesystem)?;
+    if let Some(proxy) = &options.proxy {
+        push_proxy(&mut args, proxy);
+    }
     push_command(
         &mut args,
         command,
         &policy.filesystem,
         options.apply_helper.as_deref(),
+        options.proxy.as_ref(),
     );
 
     Ok(PreparedCommand {
@@ -161,11 +179,38 @@ fn push_bind_try(args: &mut Vec<String>, flag: &str, entry: &PathEntry) -> Resul
     Ok(())
 }
 
+fn push_proxy(args: &mut Vec<String>, proxy: &ProxySocket) {
+    args.push("--bind".to_owned());
+    args.push(path_to_string(&proxy.host_path));
+    args.push(proxy.sandbox_path.clone());
+    let url = format!("http://127.0.0.1:{}", proxy.port);
+    for name in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        args.push("--setenv".to_owned());
+        args.push(name.to_owned());
+        args.push(url.clone());
+    }
+}
+
+fn relay_script(proxy: &ProxySocket) -> String {
+    format!(
+        "socat TCP-LISTEN:{},fork,reuseaddr UNIX-CONNECT:{} & sleep 0.2; exec \"$@\"",
+        proxy.port, proxy.sandbox_path
+    )
+}
+
 fn push_command(
     args: &mut Vec<String>,
     command: &Command,
     filesystem: &FilesystemPolicy,
     helper: Option<&Path>,
+    proxy: Option<&ProxySocket>,
 ) {
     push2(args, "--chdir", &path_to_string(&command.cwd));
     args.push("--".to_owned());
@@ -179,6 +224,12 @@ fn push_command(
             }
         }
         args.push("--".to_owned());
+    }
+    if let Some(proxy) = proxy {
+        args.push("sh".to_owned());
+        args.push("-c".to_owned());
+        args.push(relay_script(proxy));
+        args.push("mkbox-proxy".to_owned());
     }
     args.push(command.program.clone());
     args.extend(command.args.iter().cloned());
@@ -441,6 +492,7 @@ mod tests {
         let options = BwrapOptions {
             bwrap: PathBuf::from("bwrap"),
             apply_helper: Some(PathBuf::from("/usr/bin/mkbox-linux-apply")),
+            proxy: None,
         };
         let prepared = prepare(&policy, &command(), &options).expect("prepare should succeed");
         let text = path.to_string_lossy().into_owned();
@@ -456,5 +508,34 @@ mod tests {
                 "hello",
             ],
         ));
+    }
+
+    #[test]
+    fn a_proxy_mounts_the_socket_and_wraps_the_command() {
+        let options = BwrapOptions {
+            bwrap: PathBuf::from("bwrap"),
+            apply_helper: None,
+            proxy: Some(super::ProxySocket {
+                host_path: PathBuf::from("/tmp/proxy.sock"),
+                sandbox_path: "/dev/mkbox-proxy.sock".to_owned(),
+                port: 3128,
+            }),
+        };
+        let prepared = prepare(&SandboxPolicy::default(), &command(), &options)
+            .expect("prepare should succeed");
+        assert!(has_sequence(
+            &prepared.args,
+            &["--bind", "/tmp/proxy.sock", "/dev/mkbox-proxy.sock"]
+        ));
+        assert!(has_sequence(
+            &prepared.args,
+            &["--setenv", "HTTPS_PROXY", "http://127.0.0.1:3128"]
+        ));
+        assert!(has_sequence(&prepared.args, &["sh", "-c"]));
+        assert!(
+            prepared
+                .args
+                .ends_with(&["echo".to_owned(), "hello".to_owned()])
+        );
     }
 }

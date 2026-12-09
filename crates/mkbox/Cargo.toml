@@ -12,6 +12,7 @@ mkbox-core.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mkbox-linux.workspace = true
+mkbox-net.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mkbox-macos.workspace = true

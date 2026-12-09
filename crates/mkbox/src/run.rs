@@ -13,6 +13,8 @@ use mkbox_core::{
 pub struct SandboxedProcess {
     resolution: Resolution,
     child: Child,
+    #[cfg(target_os = "linux")]
+    bridge: Option<NetworkBridge>,
 }
 
 impl SandboxedProcess {
@@ -109,12 +111,92 @@ fn spawn_linux(
 ) -> Result<SandboxedProcess> {
     let context = mkbox_core::ResolveContext::new(command.cwd.clone());
     let resolved = mkbox_core::resolve_policy(policy, &context)?;
+
+    let bridge = if resolved.network.allowed_domains.is_empty() {
+        None
+    } else {
+        Some(start_bridge(&resolved.network).map_err(|error| {
+            SandboxError::Spawn(format!("could not start the network bridge: {error}"))
+        })?)
+    };
+    let proxy = bridge.as_ref().map(|bridge| mkbox_linux::ProxySocket {
+        host_path: bridge.socket.clone(),
+        sandbox_path: bridge.sandbox_socket.clone(),
+        port: bridge.relay_port,
+    });
     let options = mkbox_linux::BwrapOptions {
         apply_helper: mkbox_linux::locate_apply_helper(),
+        proxy,
         ..mkbox_linux::BwrapOptions::default()
     };
     let prepared = mkbox_linux::prepare(&resolved, command, &options)?;
-    spawn_prepared(&prepared, &command.cwd, resolution)
+    let mut process = spawn_prepared(&prepared, &command.cwd, resolution)?;
+    process.bridge = bridge;
+    Ok(process)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct NetworkBridge {
+    socat: Child,
+    dir: std::path::PathBuf,
+    socket: std::path::PathBuf,
+    sandbox_socket: String,
+    relay_port: u16,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for NetworkBridge {
+    fn drop(&mut self) {
+        let _ = self.socat.kill();
+        let _ = self.socat.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn start_bridge(network: &mkbox_core::NetworkPolicy) -> io::Result<NetworkBridge> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let dir = std::env::temp_dir().join(format!("mkbox-proxy-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let socket = dir.join("proxy.sock");
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let host_port = listener.local_addr()?.port();
+    let proxy = mkbox_net::HttpProxy::new(mkbox_net::ProxyPolicy::new(network.clone()));
+    std::thread::spawn(move || {
+        let _ = proxy.serve(&listener);
+    });
+
+    let socat = std::process::Command::new("socat")
+        .arg(format!("UNIX-LISTEN:{},fork,reuseaddr", socket.display()))
+        .arg(format!("TCP:127.0.0.1:{host_port}"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    for _ in 0..100 {
+        if socket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if !socket.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "socat did not create the proxy socket",
+        ));
+    }
+
+    Ok(NetworkBridge {
+        socat,
+        dir,
+        socket,
+        sandbox_socket: "/dev/mkbox-proxy.sock".to_owned(),
+        relay_port: 3128,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -145,5 +227,10 @@ fn spawn_prepared(
                 prepared.program.display()
             ))
         })?;
-    Ok(SandboxedProcess { resolution, child })
+    Ok(SandboxedProcess {
+        resolution,
+        child,
+        #[cfg(target_os = "linux")]
+        bridge: None,
+    })
 }
