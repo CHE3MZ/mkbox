@@ -1,11 +1,11 @@
 //! Network policy enforcement for mkbox.
 //!
-//! This crate turns a [`NetworkPolicy`] into enforcement: a proxy that checks
-//! the allow and deny lists per connection, and an address guard that refuses
-//! an allowed name which resolves to a denied address. Plain HTTP requests are
-//! refused for now; HTTPS through a `CONNECT` tunnel is enforced.
+//! This crate turns a [`NetworkPolicy`] into enforcement. One listener serves
+//! both an HTTP proxy (`CONNECT` tunnels and plain absolute-form requests) and
+//! a SOCKS5 `CONNECT` front-end, checks the allow and deny lists on every
+//! connection, and refuses an allowed name that resolves to a denied address.
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv6Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::thread;
@@ -74,10 +74,19 @@ impl ProxyPolicy {
 
     /// Whether the sandbox may dial `address`.
     ///
-    /// Loopback, unspecified, link-local, multicast, and broadcast addresses
-    /// are refused unless local binding is allowed.
+    /// Ranges in `deny_resolved_addresses` are refused, as are loopback,
+    /// unspecified, link-local, multicast, and broadcast addresses unless
+    /// local binding is allowed.
     #[must_use]
     pub fn allows_address(&self, address: IpAddr) -> bool {
+        if self
+            .network
+            .deny_resolved_addresses
+            .iter()
+            .any(|range| range.contains(address))
+        {
+            return false;
+        }
         match address {
             IpAddr::V4(v4) => {
                 if !self.allow_loopback && v4.is_loopback() {
@@ -118,13 +127,13 @@ fn is_ipv6_link_local(address: Ipv6Addr) -> bool {
     (address.segments()[0] & 0xffc0) == 0xfe80
 }
 
-/// A proxy that enforces a [`ProxyPolicy`] on every `CONNECT` tunnel.
+/// A proxy that enforces a [`ProxyPolicy`] on HTTP and SOCKS5 connections.
 #[derive(Debug, Clone)]
-pub struct HttpProxy {
+pub struct Proxy {
     policy: Arc<ProxyPolicy>,
 }
 
-impl HttpProxy {
+impl Proxy {
     /// Build a proxy from a policy.
     #[must_use]
     pub fn new(policy: ProxyPolicy) -> Self {
@@ -150,27 +159,47 @@ impl HttpProxy {
     }
 }
 
-fn handle(mut client: TcpStream, policy: &ProxyPolicy) -> io::Result<()> {
+fn handle(client: TcpStream, policy: &ProxyPolicy) -> io::Result<()> {
     let mut reader = BufReader::new(client.try_clone()?);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
-        return Ok(());
+    let first = match reader.fill_buf()?.first() {
+        Some(byte) => *byte,
+        None => return Ok(()),
+    };
+    if first == 0x05 {
+        handle_socks(client, reader, policy)
+    } else {
+        handle_http(client, reader, policy)
     }
-    loop {
-        let mut header = String::new();
-        if reader.read_line(&mut header)? == 0 || header == "\r\n" || header == "\n" {
-            break;
-        }
-    }
+}
 
+fn handle_http(
+    mut client: TcpStream,
+    mut reader: BufReader<TcpStream>,
+    policy: &ProxyPolicy,
+) -> io::Result<()> {
+    let Some((request_line, headers)) = read_headers(&mut reader)? else {
+        return Ok(());
+    };
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let target = parts.next().unwrap_or_default();
-    if !method.eq_ignore_ascii_case("CONNECT") {
-        return respond(&mut client, "405 Method Not Allowed");
+    let version = parts.next().unwrap_or("HTTP/1.1");
+
+    if method.eq_ignore_ascii_case("CONNECT") {
+        let (host, port) = split_host_port(target, 443);
+        if !matches!(policy.decide(host, port), Decision::Allow) {
+            return respond(&mut client, "403 Forbidden");
+        }
+        let Ok(upstream) = policy.connect(host, port) else {
+            return respond(&mut client, "502 Bad Gateway");
+        };
+        client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
+        return tunnel(reader, client, upstream);
     }
 
-    let (host, port) = split_host_port(target);
+    let Some((host, port, path)) = parse_absolute_form(target) else {
+        return respond(&mut client, "400 Bad Request");
+    };
     if !matches!(policy.decide(host, port), Decision::Allow) {
         return respond(&mut client, "403 Forbidden");
     }
@@ -178,19 +207,133 @@ fn handle(mut client: TcpStream, policy: &ProxyPolicy) -> io::Result<()> {
         return respond(&mut client, "502 Bad Gateway");
     };
 
-    client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")?;
+    let mut preamble = format!("{method} {path} {version}\r\n");
+    for header in &headers {
+        if is_proxy_header(header) {
+            continue;
+        }
+        preamble.push_str(header);
+        preamble.push_str("\r\n");
+    }
+    preamble.push_str("\r\n");
+    upstream.write_all(preamble.as_bytes())?;
+    tunnel(reader, client, upstream)
+}
+
+fn handle_socks(
+    mut client: TcpStream,
+    mut reader: BufReader<TcpStream>,
+    policy: &ProxyPolicy,
+) -> io::Result<()> {
+    let mut greeting = [0u8; 2];
+    reader.read_exact(&mut greeting)?;
+    if greeting[0] != 0x05 {
+        return Ok(());
+    }
+    let mut methods = vec![0u8; greeting[1] as usize];
+    reader.read_exact(&mut methods)?;
+    client.write_all(&[0x05, 0x00])?;
+
+    let mut request = [0u8; 4];
+    reader.read_exact(&mut request)?;
+    if request[0] != 0x05 || request[1] != 0x01 {
+        client.write_all(&socks_reply(0x07))?;
+        return Ok(());
+    }
+    let host = match request[3] {
+        0x01 => {
+            let mut octets = [0u8; 4];
+            reader.read_exact(&mut octets)?;
+            IpAddr::from(octets).to_string()
+        }
+        0x04 => {
+            let mut octets = [0u8; 16];
+            reader.read_exact(&mut octets)?;
+            IpAddr::from(octets).to_string()
+        }
+        0x03 => {
+            let mut length = [0u8; 1];
+            reader.read_exact(&mut length)?;
+            let mut name = vec![0u8; length[0] as usize];
+            reader.read_exact(&mut name)?;
+            String::from_utf8_lossy(&name).into_owned()
+        }
+        _ => {
+            client.write_all(&socks_reply(0x08))?;
+            return Ok(());
+        }
+    };
+    let mut port = [0u8; 2];
+    reader.read_exact(&mut port)?;
+    let port = u16::from_be_bytes(port);
+
+    if !matches!(policy.decide(&host, port), Decision::Allow) {
+        client.write_all(&socks_reply(0x02))?;
+        return Ok(());
+    }
+    let Ok(upstream) = policy.connect(&host, port) else {
+        client.write_all(&socks_reply(0x05))?;
+        return Ok(());
+    };
+    client.write_all(&socks_reply(0x00))?;
+    tunnel(reader, client, upstream)
+}
+
+fn read_headers(reader: &mut BufReader<TcpStream>) -> io::Result<Option<(String, Vec<String>)>> {
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line)? == 0 {
+        return Ok(None);
+    }
+    let mut headers = Vec::new();
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 {
+            break;
+        }
+        let header = header.trim_end();
+        if header.is_empty() {
+            break;
+        }
+        headers.push(header.to_owned());
+    }
+    Ok(Some((request_line.trim_end().to_owned(), headers)))
+}
+
+fn tunnel(
+    mut reader: BufReader<TcpStream>,
+    mut client: TcpStream,
+    mut upstream: TcpStream,
+) -> io::Result<()> {
     let mut upstream_reader = upstream.try_clone()?;
-    let mut client_writer = client;
     let upload = thread::spawn(move || {
         let _ = io::copy(&mut reader, &mut upstream);
         let _ = upstream.shutdown(Shutdown::Write);
     });
-    let _ = io::copy(&mut upstream_reader, &mut client_writer);
+    let _ = io::copy(&mut upstream_reader, &mut client);
     let _ = upload.join();
     Ok(())
 }
 
-fn split_host_port(target: &str) -> (&str, u16) {
+fn parse_absolute_form(target: &str) -> Option<(&str, u16, String)> {
+    let rest = target.strip_prefix("http://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = split_host_port(authority, 80);
+    Some((host, port, path.to_owned()))
+}
+
+fn is_proxy_header(header: &str) -> bool {
+    let name = header.split(':').next().unwrap_or_default().trim();
+    name.eq_ignore_ascii_case("proxy-connection")
+}
+
+fn socks_reply(code: u8) -> [u8; 10] {
+    [0x05, code, 0x00, 0x01, 0, 0, 0, 0, 0, 0]
+}
+
+fn split_host_port(target: &str, default_port: u16) -> (&str, u16) {
     if let Some(rest) = target.strip_prefix('[')
         && let Some(end) = rest.find(']')
     {
@@ -198,15 +341,15 @@ fn split_host_port(target: &str) -> (&str, u16) {
         let port = rest[end + 1..]
             .strip_prefix(':')
             .and_then(|port| port.parse().ok())
-            .unwrap_or(443);
+            .unwrap_or(default_port);
         return (host, port);
     }
     match target.rsplit_once(':') {
         Some((host, port)) => match port.parse() {
             Ok(port) => (host, port),
-            Err(_) => (target, 443),
+            Err(_) => (target, default_port),
         },
-        None => (target, 443),
+        None => (target, default_port),
     }
 }
 
@@ -219,7 +362,7 @@ fn respond(client: &mut TcpStream, status: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Decision, DenyReason, HttpProxy, ProxyPolicy};
+    use super::{Decision, DenyReason, Proxy, ProxyPolicy};
     use mkbox_core::{DomainRule, NetworkPolicy};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -236,6 +379,7 @@ mod tests {
             denied_domains: denied.iter().map(|value| rule(value)).collect(),
             allow_local_binding: local,
             allow_unix_sockets: Vec::new(),
+            deny_resolved_addresses: Vec::new(),
         })
     }
 
@@ -251,24 +395,40 @@ mod tests {
         line
     }
 
-    fn connect_to(proxy: ProxyPolicy, target: &str) -> String {
+    fn serve(policy: ProxyPolicy) -> std::net::SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy");
         let address = listener.local_addr().expect("proxy address");
-        let proxy = HttpProxy::new(proxy);
+        let proxy = Proxy::new(policy);
         thread::spawn(move || {
             let _ = proxy.serve(&listener);
         });
+        address
+    }
 
+    fn connect(proxy: ProxyPolicy, request: &str) -> String {
+        let address = serve(proxy);
         let mut client = TcpStream::connect(address).expect("connect to proxy");
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("timeout");
-        write!(
-            client,
-            "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
-        )
-        .expect("write request");
+        client.write_all(request.as_bytes()).expect("write request");
         read_line(&mut client)
+    }
+
+    fn echo_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind echo");
+        let port = listener.local_addr().expect("echo address").port();
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = [0u8; 4];
+                while stream.read_exact(&mut buffer).is_ok() {
+                    if stream.write_all(&buffer).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        port
     }
 
     #[test]
@@ -328,54 +488,116 @@ mod tests {
 
     #[test]
     fn a_denied_host_is_forbidden() {
-        let status = connect_to(policy(&[], &[], true), "127.0.0.1:9");
+        let status = connect(
+            policy(&[], &[], true),
+            "CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
         assert!(status.contains("403"), "status: {status}");
     }
 
     #[test]
     fn an_allowed_name_that_resolves_to_loopback_is_refused() {
-        let status = connect_to(policy(&["localhost"], &[], false), "localhost:9");
+        let status = connect(
+            policy(&["localhost"], &[], false),
+            "CONNECT localhost:9 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        );
         assert!(status.contains("502"), "status: {status}");
     }
 
     #[test]
     fn an_allowed_tunnel_passes_data_through() {
-        let echo = TcpListener::bind("127.0.0.1:0").expect("bind echo");
-        let echo_port = echo.local_addr().expect("echo address").port();
-        thread::spawn(move || {
-            if let Ok((mut stream, _)) = echo.accept() {
-                let mut buffer = [0u8; 4];
-                while stream.read_exact(&mut buffer).is_ok() {
-                    if stream.write_all(&buffer).is_err() {
-                        break;
-                    }
-                }
-            }
-        });
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy");
-        let address = listener.local_addr().expect("proxy address");
-        let proxy = HttpProxy::new(policy(&["127.0.0.1"], &[], true));
-        thread::spawn(move || {
-            let _ = proxy.serve(&listener);
-        });
-
+        let port = echo_server();
+        let address = serve(policy(&["127.0.0.1"], &[], true));
         let mut client = TcpStream::connect(address).expect("connect to proxy");
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("timeout");
         write!(
             client,
-            "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            "CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         )
         .expect("write request");
         let status = read_line(&mut client);
         assert!(status.contains("200"), "status: {status}");
         let _blank = read_line(&mut client);
-
         client.write_all(b"ping").expect("write tunnel data");
         let mut echoed = [0u8; 4];
         client.read_exact(&mut echoed).expect("read tunnel data");
         assert_eq!(&echoed, b"ping");
+    }
+
+    #[test]
+    fn a_plain_http_request_is_forwarded() {
+        let upstream = TcpListener::bind("127.0.0.1:0").expect("bind upstream");
+        let port = upstream.local_addr().expect("upstream address").port();
+        thread::spawn(move || {
+            if let Ok((mut stream, _)) = upstream.accept() {
+                let mut buffer = [0u8; 1024];
+                let _ = stream.read(&mut buffer);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+                );
+            }
+        });
+
+        let address = serve(policy(&["127.0.0.1"], &[], true));
+        let mut client = TcpStream::connect(address).expect("connect to proxy");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        write!(
+            client,
+            "GET http://127.0.0.1:{port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        )
+        .expect("write request");
+        let status = read_line(&mut client);
+        assert!(status.contains("200"), "status: {status}");
+    }
+
+    #[test]
+    fn a_socks5_tunnel_passes_data_through() {
+        let port = echo_server();
+        let address = serve(policy(&["127.0.0.1"], &[], true));
+        let mut client = TcpStream::connect(address).expect("connect to proxy");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+
+        client.write_all(&[0x05, 0x01, 0x00]).expect("greeting");
+        let mut method = [0u8; 2];
+        client.read_exact(&mut method).expect("method");
+        assert_eq!(method, [0x05, 0x00]);
+
+        let mut request = vec![0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1];
+        request.extend_from_slice(&port.to_be_bytes());
+        client.write_all(&request).expect("request");
+        let mut reply = [0u8; 10];
+        client.read_exact(&mut reply).expect("reply");
+        assert_eq!(reply[1], 0x00, "reply: {reply:?}");
+
+        client.write_all(b"ping").expect("write");
+        let mut echoed = [0u8; 4];
+        client.read_exact(&mut echoed).expect("read");
+        assert_eq!(&echoed, b"ping");
+    }
+
+    #[test]
+    fn a_socks5_request_to_a_denied_host_is_refused() {
+        let address = serve(policy(&[], &[], true));
+        let mut client = TcpStream::connect(address).expect("connect to proxy");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+
+        client.write_all(&[0x05, 0x01, 0x00]).expect("greeting");
+        let mut method = [0u8; 2];
+        client.read_exact(&mut method).expect("method");
+
+        let mut request = vec![0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1];
+        request.extend_from_slice(&9u16.to_be_bytes());
+        client.write_all(&request).expect("request");
+        let mut reply = [0u8; 10];
+        client.read_exact(&mut reply).expect("reply");
+        assert_eq!(reply[1], 0x02, "reply: {reply:?}");
     }
 }

@@ -165,7 +165,7 @@ fn start_bridge(network: &mkbox_core::NetworkPolicy) -> io::Result<NetworkBridge
 
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let host_port = listener.local_addr()?.port();
-    let proxy = mkbox_net::HttpProxy::new(mkbox_net::ProxyPolicy::new(network.clone()));
+    let proxy = mkbox_net::Proxy::new(mkbox_net::ProxyPolicy::new(network.clone()));
     std::thread::spawn(move || {
         let _ = proxy.serve(&listener);
     });

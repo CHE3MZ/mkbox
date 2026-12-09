@@ -20,7 +20,7 @@ pub use config::{
     BackendName, CONFIG_VERSION, Config, FilesystemConfig, NetworkConfig, ProfileConfig,
 };
 pub use error::{Result, SandboxError};
-pub use policy::{DomainRule, FilesystemPolicy, NetworkPolicy, PathEntry, SandboxPolicy};
+pub use policy::{DomainRule, FilesystemPolicy, IpCidr, NetworkPolicy, PathEntry, SandboxPolicy};
 pub use resolve::{ResolveContext, resolve_filesystem, resolve_policy};
 
 /// The version of the mkbox crate family.

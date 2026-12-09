@@ -11,7 +11,7 @@ pub mod run;
 
 pub use mkbox_core::{
     Availability, BackendName, BackendSelection, CONFIG_VERSION, Command, Config, DegradedReason,
-    DomainRule, FilesystemConfig, FilesystemPolicy, NetworkConfig, NetworkEnforcement,
+    DomainRule, FilesystemConfig, FilesystemPolicy, IpCidr, NetworkConfig, NetworkEnforcement,
     NetworkPolicy, PathEntry, Platform, PolicyRequirements, PreparedCommand, ProfileConfig,
     Resolution, ResolveContext, Result, SandboxCapabilities, SandboxError, SandboxPolicy, Tier,
     VERSION, resolve, resolve_filesystem, resolve_policy,

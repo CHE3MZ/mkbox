@@ -4,7 +4,7 @@ pub mod filesystem;
 pub mod network;
 
 pub use filesystem::{FilesystemPolicy, PathEntry};
-pub use network::{DomainRule, NetworkPolicy};
+pub use network::{DomainRule, IpCidr, NetworkPolicy};
 
 use crate::error::Result;
 

@@ -106,6 +106,8 @@ pub struct NetworkPolicy {
     pub allow_local_binding: bool,
     /// Unix socket paths the sandbox may use on platforms that can filter them.
     pub allow_unix_sockets: Vec<PathBuf>,
+    /// Extra address ranges an allowed hostname must not resolve to.
+    pub deny_resolved_addresses: Vec<IpCidr>,
 }
 
 impl NetworkPolicy {
@@ -222,6 +224,83 @@ fn is_below_suffix(host: &str, suffix: &str) -> bool {
 
 fn invalid(value: &str, reason: &str) -> SandboxError {
     SandboxError::InvalidPolicy(format!("network rule \"{value}\": {reason}"))
+}
+
+/// An IP address range in CIDR notation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpCidr {
+    address: IpAddr,
+    prefix: u8,
+}
+
+impl IpCidr {
+    /// Build a range from an address and a prefix length.
+    #[must_use]
+    pub fn new(address: IpAddr, prefix: u8) -> Option<Self> {
+        let bits = match address {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        (prefix <= bits).then_some(Self { address, prefix })
+    }
+
+    /// Whether `address` falls inside this range.
+    #[must_use]
+    pub fn contains(&self, address: IpAddr) -> bool {
+        match (self.address, address) {
+            (IpAddr::V4(network), IpAddr::V4(address)) => {
+                let mask = if self.prefix == 0 {
+                    0
+                } else {
+                    u32::MAX << (32 - u32::from(self.prefix))
+                };
+                (u32::from(network) & mask) == (u32::from(address) & mask)
+            }
+            (IpAddr::V6(network), IpAddr::V6(address)) => {
+                let mask = if self.prefix == 0 {
+                    0
+                } else {
+                    u128::MAX << (128 - u128::from(self.prefix))
+                };
+                (u128::from(network) & mask) == (u128::from(address) & mask)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl FromStr for IpCidr {
+    type Err = SandboxError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (address, prefix) = match value.split_once('/') {
+            Some((address, prefix)) => (
+                address,
+                Some(
+                    prefix
+                        .parse::<u8>()
+                        .map_err(|_| invalid(value, "a CIDR prefix must be a number"))?,
+                ),
+            ),
+            None => (value, None),
+        };
+        let address = address
+            .parse::<IpAddr>()
+            .map_err(|_| invalid(value, "the address before the prefix is not an IP address"))?;
+        let bits = match address {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        let prefix = prefix.unwrap_or(bits);
+        Self::new(address, prefix)
+            .ok_or_else(|| invalid(value, "the CIDR prefix is larger than the address size"))
+    }
+}
+
+impl fmt::Display for IpCidr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.address, self.prefix)
+    }
 }
 
 #[cfg(test)]

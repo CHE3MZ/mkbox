@@ -13,7 +13,9 @@ use serde::de::{self, Deserializer, MapAccess, Visitor};
 
 use crate::backend::Selection;
 use crate::error::{Result, SandboxError};
-use crate::policy::{DomainRule, FilesystemPolicy, NetworkPolicy, PathEntry, SandboxPolicy};
+use crate::policy::{
+    DomainRule, FilesystemPolicy, IpCidr, NetworkPolicy, PathEntry, SandboxPolicy,
+};
 
 /// The only config schema version this release accepts.
 pub const CONFIG_VERSION: u32 = 1;
@@ -175,6 +177,9 @@ pub struct NetworkConfig {
     /// Unix socket paths the sandbox may use.
     #[serde(default)]
     pub allow_unix_sockets: Vec<PathBuf>,
+    /// Address ranges an allowed hostname must not resolve to.
+    #[serde(default)]
+    pub deny_resolved_addresses: Vec<IpCidr>,
 }
 
 impl NetworkConfig {
@@ -186,6 +191,7 @@ impl NetworkConfig {
             denied_domains: self.denied_domains.clone(),
             allow_local_binding: self.allow_local_binding,
             allow_unix_sockets: self.allow_unix_sockets.clone(),
+            deny_resolved_addresses: self.deny_resolved_addresses.clone(),
         }
     }
 }
@@ -282,6 +288,16 @@ impl<'de> Visitor<'de> for PathEntryVisitor {
 }
 
 impl<'de> Deserialize<'de> for DomainRule {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        value.parse().map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for IpCidr {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
         D: Deserializer<'de>,
