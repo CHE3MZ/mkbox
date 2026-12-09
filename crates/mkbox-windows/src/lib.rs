@@ -5,7 +5,11 @@
 //! Windows security APIs it calls are unsafe.
 
 #[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
 mod token;
 
+#[cfg(windows)]
+pub use desktop::PrivateDesktop;
 #[cfg(windows)]
 pub use token::RestrictedToken;
