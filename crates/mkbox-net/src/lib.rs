@@ -142,6 +142,24 @@ impl Proxy {
         }
     }
 
+    /// Bind a loopback listener and serve in a background thread.
+    ///
+    /// Returns the bound port. The background thread runs until the process
+    /// exits.
+    ///
+    /// # Errors
+    ///
+    /// Returns the IO error from binding the listener.
+    pub fn spawn_loopback(policy: ProxyPolicy) -> io::Result<u16> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = listener.local_addr()?.port();
+        let proxy = Self::new(policy);
+        thread::spawn(move || {
+            let _ = proxy.serve(&listener);
+        });
+        Ok(port)
+    }
+
     /// Serve connections from `listener` until it stops accepting.
     ///
     /// # Errors
