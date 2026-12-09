@@ -1,6 +1,5 @@
 //! The mkbox command line interface.
 
-use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -47,6 +46,11 @@ fn exit_code(code: Option<i32>) -> ExitCode {
         .map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
+/// The config file name `--init` writes and the first one mkbox looks for.
+const DEFAULT_CONFIG_NAME: &str = "mkbox.yml";
+/// The config file names mkbox looks for, in priority order.
+const CONFIG_CANDIDATES: [&str; 4] = ["mkbox.yml", "mkbox.yaml", ".mkbox.yml", ".mkbox.yaml"];
+
 /// Run commands in a sandbox.
 #[derive(Debug, Parser)]
 #[command(name = "mkbox", version, about = "Run commands in a sandbox")]
@@ -84,9 +88,15 @@ struct Cli {
     #[arg(short = 'H', long)]
     health: bool,
 
-    /// Run the setup for the OS.
-    #[arg(short = 'S', long)]
-    setup: bool,
+    /// Install or remove the OS setup. Defaults to install.
+    #[arg(
+        short = 'S',
+        long,
+        value_enum,
+        num_args = 0..=1,
+        default_missing_value = "install"
+    )]
+    setup: Option<SetupAction>,
 
     /// Create a new mkbox config file.
     #[arg(short = 'I', long)]
@@ -118,11 +128,20 @@ impl From<BackendArg> for BackendSelection {
     }
 }
 
+/// What the setup action should do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum SetupAction {
+    /// Install the system changes the sandbox needs.
+    Install,
+    /// Remove the system changes.
+    Uninstall,
+}
+
 /// The action the caller asked for, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Health,
-    Setup,
+    Setup(SetupAction),
     Init,
 }
 
@@ -155,24 +174,25 @@ enum CliError {
 fn run(cli: &Cli) -> Result<(), CliError> {
     match selected_action(cli)? {
         Some(Action::Health) => health(cli),
-        Some(Action::Setup) => setup(),
+        Some(Action::Setup(action)) => setup(action),
         Some(Action::Init) => init(cli),
         None => run_command(cli),
     }
 }
 
 fn selected_action(cli: &Cli) -> Result<Option<Action>, CliError> {
+    let setup = cli.setup.map(Action::Setup);
     let mut chosen = None;
     for (enabled, action) in [
-        (cli.health, Action::Health),
-        (cli.setup, Action::Setup),
-        (cli.init, Action::Init),
+        (cli.health, Some(Action::Health)),
+        (setup.is_some(), setup),
+        (cli.init, Some(Action::Init)),
     ] {
         if enabled {
             if chosen.is_some() {
                 return Err(CliError::Usage("run only one action at a time".to_owned()));
             }
-            chosen = Some(action);
+            chosen = action;
         }
     }
 
@@ -227,11 +247,15 @@ fn health(cli: &Cli) -> Result<(), CliError> {
     Ok(())
 }
 
-fn setup() -> Result<(), CliError> {
+fn setup(action: SetupAction) -> Result<(), CliError> {
     match Platform::current() {
-        Platform::Windows => Err(CliError::NotImplemented(
-            "the Windows administrator setup is not implemented yet".to_owned(),
-        )),
+        Platform::Windows => Err(CliError::NotImplemented(format!(
+            "the Windows {} step is not implemented yet",
+            match action {
+                SetupAction::Install => "install",
+                SetupAction::Uninstall => "uninstall",
+            }
+        ))),
         Platform::Linux | Platform::Macos => {
             println!("nothing to set up on this platform");
             Ok(())
@@ -306,18 +330,31 @@ fn selection(cli: &Cli, config: &Config) -> BackendSelection {
 fn config_path(cli: &Cli) -> PathBuf {
     cli.config
         .clone()
-        .unwrap_or_else(|| PathBuf::from(".mkbox.yml"))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_NAME))
+}
+
+fn discover_in(dir: &std::path::Path) -> Option<PathBuf> {
+    CONFIG_CANDIDATES
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.exists())
+}
+
+fn discover_config(cli: &Cli) -> Option<PathBuf> {
+    cli.config
+        .clone()
+        .or_else(|| discover_in(std::path::Path::new(".")))
 }
 
 fn load_config(cli: &Cli) -> Result<Config, CliError> {
-    let path = config_path(cli);
-    let explicit = cli.config.is_some();
+    let Some(path) = discover_config(cli) else {
+        return Ok(Config::default());
+    };
     match std::fs::read_to_string(&path) {
         Ok(text) => serde_saphyr::from_str(&text).map_err(|error| CliError::Config {
             path: path.display().to_string(),
             reason: error.to_string(),
         }),
-        Err(error) if error.kind() == ErrorKind::NotFound && !explicit => Ok(Config::default()),
         Err(source) => Err(CliError::Read {
             path: path.display().to_string(),
             source,
@@ -327,7 +364,7 @@ fn load_config(cli: &Cli) -> Result<Config, CliError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, CliError, DEFAULT_CONFIG, run};
+    use super::{Cli, CliError, DEFAULT_CONFIG, SetupAction, discover_in, run};
     use clap::Parser;
 
     fn parse(args: &[&str]) -> Cli {
@@ -429,5 +466,27 @@ mod tests {
     fn psec_without_support_is_rejected() {
         let cli = parse(&["mkbox", "--health", "--backend", "psec"]);
         assert!(matches!(run(&cli), Err(CliError::Sandbox(_))));
+    }
+
+    #[test]
+    fn config_search_prefers_mkbox_yml() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join(".mkbox.yml"), "version: 1\n").expect("write");
+        std::fs::write(dir.path().join("mkbox.yaml"), "version: 1\n").expect("write");
+        assert_eq!(discover_in(dir.path()), Some(dir.path().join("mkbox.yaml")));
+        std::fs::write(dir.path().join("mkbox.yml"), "version: 1\n").expect("write");
+        assert_eq!(discover_in(dir.path()), Some(dir.path().join("mkbox.yml")));
+    }
+
+    #[test]
+    fn setup_defaults_to_install_and_accepts_uninstall() {
+        assert_eq!(
+            parse(&["mkbox", "--setup"]).setup,
+            Some(SetupAction::Install)
+        );
+        assert_eq!(
+            parse(&["mkbox", "--setup", "uninstall"]).setup,
+            Some(SetupAction::Uninstall)
+        );
     }
 }
