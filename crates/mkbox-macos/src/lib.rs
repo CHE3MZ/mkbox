@@ -14,17 +14,23 @@ pub const SEATBELT_EXECUTABLE: &str = "/usr/bin/sandbox-exec";
 /// Build the `sandbox-exec` invocation that runs `command` under `policy`.
 ///
 /// The policy must already be resolved, so its filesystem entries are concrete
-/// paths or the platform root.
+/// paths or the platform root. When `proxy_port` is set, the profile allows
+/// outbound connections to that loopback port and the proxy environment
+/// variables point at it.
 ///
 /// # Errors
 ///
 /// Returns [`SandboxError::InvalidPolicy`] when a filesystem entry is still a
 /// glob.
-pub fn prepare(policy: &SandboxPolicy, command: &Command) -> Result<PreparedCommand> {
+pub fn prepare(
+    policy: &SandboxPolicy,
+    command: &Command,
+    proxy_port: Option<u16>,
+) -> Result<PreparedCommand> {
     ensure_resolved(policy)?;
     let mut args = vec![
         "-p".to_owned(),
-        build_profile(policy),
+        build_profile(policy, proxy_port),
         "--".to_owned(),
         command.program.clone(),
     ];
@@ -32,7 +38,23 @@ pub fn prepare(policy: &SandboxPolicy, command: &Command) -> Result<PreparedComm
     Ok(PreparedCommand {
         program: PathBuf::from(SEATBELT_EXECUTABLE),
         args,
+        env: proxy_port.map(proxy_env).unwrap_or_default(),
     })
+}
+
+fn proxy_env(port: u16) -> Vec<(String, String)> {
+    let url = format!("http://127.0.0.1:{port}");
+    [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ]
+    .iter()
+    .map(|name| ((*name).to_owned(), url.clone()))
+    .collect()
 }
 
 fn ensure_resolved(policy: &SandboxPolicy) -> Result<()> {
@@ -53,7 +75,7 @@ fn ensure_resolved(policy: &SandboxPolicy) -> Result<()> {
     Ok(())
 }
 
-fn build_profile(policy: &SandboxPolicy) -> String {
+fn build_profile(policy: &SandboxPolicy, proxy_port: Option<u16>) -> String {
     let filesystem = &policy.filesystem;
     let mut lines = vec![
         "(version 1)".to_owned(),
@@ -77,8 +99,21 @@ fn build_profile(policy: &SandboxPolicy) -> String {
     push_subpaths(&mut lines, "allow file-read*", &filesystem.allow_read);
     push_subpaths(&mut lines, "allow file-write*", &filesystem.allow_write);
     push_subpaths(&mut lines, "deny file-write*", &filesystem.deny_write);
+    push_network(&mut lines, policy, proxy_port);
 
     lines.join("\n")
+}
+
+fn push_network(lines: &mut Vec<String>, policy: &SandboxPolicy, proxy_port: Option<u16>) {
+    if policy.network.allow_local_binding {
+        lines.push("(allow network-bind (local ip \"*:*\"))".to_owned());
+        lines.push("(allow network-inbound (local ip \"*:*\"))".to_owned());
+        lines.push("(allow network-outbound (remote ip \"localhost:*\"))".to_owned());
+    } else if let Some(port) = proxy_port {
+        lines.push(format!(
+            "(allow network-outbound (remote ip \"localhost:{port}\"))"
+        ));
+    }
 }
 
 fn push_subpaths(lines: &mut Vec<String>, rule: &str, entries: &[PathEntry]) {
@@ -121,7 +156,7 @@ mod tests {
     }
 
     fn prepared(policy: &SandboxPolicy) -> mkbox_core::PreparedCommand {
-        prepare(policy, &command()).expect("prepare should succeed")
+        prepare(policy, &command(), None).expect("prepare should succeed")
     }
 
     fn profile(policy: &SandboxPolicy) -> String {
@@ -236,7 +271,42 @@ mod tests {
             deny_read: vec![PathEntry::glob("**/.env")],
             ..FilesystemPolicy::default()
         });
-        let error = prepare(&policy, &command()).expect_err("glob should be rejected");
+        let error = prepare(&policy, &command(), None).expect_err("glob should be rejected");
         assert!(matches!(error, SandboxError::InvalidPolicy(_)));
+    }
+
+    #[test]
+    fn a_proxy_allows_only_its_loopback_port() {
+        let prepared = prepare(&SandboxPolicy::default(), &command(), Some(3128))
+            .expect("prepare should succeed");
+        let profile = &prepared.args[1];
+        assert!(profile.contains("(allow network-outbound (remote ip \"localhost:3128\"))"));
+        assert!(!profile.contains("network-bind"));
+        assert!(
+            prepared
+                .env
+                .iter()
+                .any(|(name, value)| name == "HTTPS_PROXY" && value == "http://127.0.0.1:3128")
+        );
+    }
+
+    #[test]
+    fn without_a_proxy_network_is_denied() {
+        let profile = profile(&SandboxPolicy::default());
+        assert!(!profile.contains("network-outbound"));
+    }
+
+    #[test]
+    fn local_binding_opens_loopback() {
+        let policy = SandboxPolicy {
+            network: mkbox_core::NetworkPolicy {
+                allow_local_binding: true,
+                ..mkbox_core::NetworkPolicy::default()
+            },
+            ..SandboxPolicy::default()
+        };
+        let profile = profile(&policy);
+        assert!(profile.contains("(allow network-bind (local ip \"*:*\"))"));
+        assert!(profile.contains("(allow network-outbound (remote ip \"localhost:*\"))"));
     }
 }

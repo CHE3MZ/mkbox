@@ -163,12 +163,7 @@ fn start_bridge(network: &mkbox_core::NetworkPolicy) -> io::Result<NetworkBridge
     std::fs::create_dir_all(&dir)?;
     let socket = dir.join("proxy.sock");
 
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-    let host_port = listener.local_addr()?.port();
-    let proxy = mkbox_net::Proxy::new(mkbox_net::ProxyPolicy::new(network.clone()));
-    std::thread::spawn(move || {
-        let _ = proxy.serve(&listener);
-    });
+    let host_port = mkbox_net::Proxy::spawn_loopback(mkbox_net::ProxyPolicy::new(network.clone()))?;
 
     let socat = std::process::Command::new("socat")
         .arg(format!("UNIX-LISTEN:{},fork,reuseaddr", socket.display()))
@@ -207,7 +202,17 @@ fn spawn_macos(
 ) -> Result<SandboxedProcess> {
     let context = mkbox_core::ResolveContext::new(command.cwd.clone());
     let resolved = mkbox_core::resolve_policy(policy, &context)?;
-    let prepared = mkbox_macos::prepare(&resolved, command)?;
+    let proxy_port = if resolved.network.allowed_domains.is_empty() {
+        None
+    } else {
+        Some(
+            mkbox_net::Proxy::spawn_loopback(mkbox_net::ProxyPolicy::new(resolved.network.clone()))
+                .map_err(|error| {
+                    SandboxError::Spawn(format!("could not start the network proxy: {error}"))
+                })?,
+        )
+    };
+    let prepared = mkbox_macos::prepare(&resolved, command, proxy_port)?;
     spawn_prepared(&prepared, &command.cwd, resolution)
 }
 
@@ -219,6 +224,7 @@ fn spawn_prepared(
 ) -> Result<SandboxedProcess> {
     let child = std::process::Command::new(&prepared.program)
         .args(&prepared.args)
+        .envs(prepared.env.iter().map(|(key, value)| (key, value)))
         .current_dir(cwd)
         .spawn()
         .map_err(|error| {

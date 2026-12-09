@@ -20,4 +20,6 @@ pub struct PreparedCommand {
     pub program: PathBuf,
     /// Arguments passed to the launcher, ending with the sandboxed command.
     pub args: Vec<String>,
+    /// Environment variables to set on the launcher.
+    pub env: Vec<(String, String)>,
 }

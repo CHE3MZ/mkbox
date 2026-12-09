@@ -87,6 +87,7 @@ pub fn prepare(
     Ok(PreparedCommand {
         program: options.bwrap.clone(),
         args,
+        env: Vec::new(),
     })
 }
 
