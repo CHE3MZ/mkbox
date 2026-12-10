@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
 use mkbox::{
-    Availability, BackendSelection, Command, Config, Platform, ViolationAction, WindowsTier,
-    resolve,
+    Availability, BackendSelection, Command, Config, DegradedReason, Platform, ViolationAction,
+    WindowsTier, resolve,
 };
 
 /// The config mkbox writes when asked to create a new one.
@@ -404,6 +404,11 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
     let platform = Platform::current();
     let availability = availability(&config);
 
+    let resolution = resolve(selection, platform, availability, &policy)?;
+    if let Some(reason) = resolution.degraded {
+        eprintln!("mkbox: warning: {}", degraded_note(reason));
+    }
+
     let (program, args) = cli
         .command
         .split_first()
@@ -515,6 +520,14 @@ fn report_violations(violations: &[mkbox::Violation], on: ViolationAction) -> Re
         ));
     }
     Ok(())
+}
+
+fn degraded_note(reason: DegradedReason) -> &'static str {
+    match reason {
+        DegradedReason::NetworkProxyOnly => {
+            "network egress is enforced only through the proxy; the OS fence is not active"
+        }
+    }
 }
 
 fn availability(config: &Config) -> Availability {
