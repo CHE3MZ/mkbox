@@ -1,0 +1,300 @@
+//! Read and edit filesystem access rules for the sandbox account.
+
+use std::ffi::c_void;
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr;
+
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree};
+use windows_sys::Win32::Security::Authorization::{
+    DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, REVOKE_ACCESS,
+    SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
+    TRUSTEE_W,
+};
+use windows_sys::Win32::Security::{
+    ACCESS_ALLOWED_ACE, ACL, CONTAINER_INHERIT_ACE, CopySid, DACL_SECURITY_INFORMATION, EqualSid,
+    GetAce, GetLengthSid, GetTokenInformation, LookupAccountNameW, OBJECT_INHERIT_ACE,
+    PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+/// An owned security identifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sid(Vec<u8>);
+
+impl Sid {
+    /// Resolve a local account name to its SID.
+    ///
+    /// # Errors
+    ///
+    /// Returns the operating system error when the account does not exist.
+    pub fn from_account(name: &str) -> io::Result<Self> {
+        let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut size = 0u32;
+        let mut domain_size = 0u32;
+        let mut use_kind = 0;
+        unsafe {
+            LookupAccountNameW(
+                ptr::null(),
+                name.as_ptr(),
+                ptr::null_mut(),
+                &raw mut size,
+                ptr::null_mut(),
+                &raw mut domain_size,
+                &raw mut use_kind,
+            );
+        }
+        if size == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buffer = vec![0u8; size as usize];
+        let mut domain = vec![0u16; domain_size as usize];
+        let ok = unsafe {
+            LookupAccountNameW(
+                ptr::null(),
+                name.as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                &raw mut size,
+                domain.as_mut_ptr(),
+                &raw mut domain_size,
+                &raw mut use_kind,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        buffer.truncate(size as usize);
+        Ok(Self(buffer))
+    }
+
+    /// The SID of the current process user.
+    ///
+    /// # Errors
+    ///
+    /// Returns the operating system error when the token cannot be read.
+    pub fn current_user() -> io::Result<Self> {
+        unsafe {
+            let mut token: HANDLE = ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut size = 0u32;
+            GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &raw mut size);
+            let words = (size as usize).div_ceil(8).max(1);
+            let mut buffer = vec![0u64; words];
+            let ok = GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                size,
+                &raw mut size,
+            );
+            let error = io::Error::last_os_error();
+            CloseHandle(token);
+            if ok == 0 {
+                return Err(error);
+            }
+            let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
+            let length = GetLengthSid(user.User.Sid) as usize;
+            let mut bytes = vec![0u8; length];
+            if CopySid(
+                u32::try_from(length).unwrap_or(u32::MAX),
+                bytes.as_mut_ptr().cast(),
+                user.User.Sid,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(bytes))
+        }
+    }
+
+    fn as_ptr(&self) -> PSID {
+        self.0.as_ptr().cast_mut().cast()
+    }
+}
+
+/// Grant `sid` inheriting access on `path`.
+///
+/// # Errors
+///
+/// Returns the operating system error when the access list cannot be read or
+/// written.
+pub fn grant(path: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
+    set_entry(path, sid, GRANT_ACCESS, rights)
+}
+
+/// Deny `sid` inheriting access on `path`.
+///
+/// # Errors
+///
+/// Returns the operating system error when the access list cannot be read or
+/// written.
+pub fn deny(path: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
+    set_entry(path, sid, DENY_ACCESS, rights)
+}
+
+/// Remove every access entry for `sid` on `path`.
+///
+/// # Errors
+///
+/// Returns the operating system error when the access list cannot be read or
+/// written.
+pub fn remove(path: &Path, sid: &Sid) -> io::Result<()> {
+    set_entry(path, sid, REVOKE_ACCESS, 0)
+}
+
+/// Whether `path` already has an access entry for `sid`.
+///
+/// # Errors
+///
+/// Returns the operating system error when the access list cannot be read.
+pub fn contains(path: &Path, sid: &Sid) -> io::Result<bool> {
+    let wide = wide_path(path);
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut dacl,
+            ptr::null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status.cast_signed()));
+    }
+    let found = unsafe { acl_has_sid(dacl, sid) };
+    unsafe { LocalFree(descriptor as HLOCAL) };
+    Ok(found)
+}
+
+fn set_entry(path: &Path, sid: &Sid, mode: i32, rights: u32) -> io::Result<()> {
+    let wide = wide_path(path);
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut dacl,
+            ptr::null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status.cast_signed()));
+    }
+
+    let entry = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: rights,
+        grfAccessMode: mode,
+        grfInheritance: OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: ptr::null_mut(),
+            MultipleTrusteeOperation: 0,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: sid.as_ptr().cast::<u16>(),
+        },
+    };
+    let mut updated: *mut ACL = ptr::null_mut();
+    let status = unsafe { SetEntriesInAclW(1, &raw const entry, dacl, &raw mut updated) };
+    unsafe { LocalFree(descriptor as HLOCAL) };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status.cast_signed()));
+    }
+
+    let status = unsafe {
+        SetNamedSecurityInfoW(
+            wide.as_ptr().cast_mut(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            updated,
+            ptr::null_mut(),
+        )
+    };
+    unsafe { LocalFree(updated as HLOCAL) };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status.cast_signed()));
+    }
+    Ok(())
+}
+
+unsafe fn acl_has_sid(dacl: *const ACL, sid: &Sid) -> bool {
+    if dacl.is_null() {
+        return false;
+    }
+    let mut index = 0u32;
+    loop {
+        let mut ace: *mut c_void = ptr::null_mut();
+        if unsafe { GetAce(dacl, index, &raw mut ace) } == 0 {
+            return false;
+        }
+        let matches = unsafe {
+            let header = ace.cast::<ACCESS_ALLOWED_ACE>();
+            let kind = (*header).Header.AceType;
+            if kind == 0 || kind == 1 {
+                let ace_sid: PSID = (&raw const (*header).SidStart).cast::<c_void>().cast_mut();
+                EqualSid(ace_sid, sid.as_ptr()) != 0
+            } else {
+                false
+            }
+        };
+        if matches {
+            return true;
+        }
+        index += 1;
+    }
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Sid, contains, grant, remove};
+    use windows_sys::Win32::Foundation::GENERIC_ALL;
+
+    #[test]
+    fn an_access_entry_can_be_added_and_removed() {
+        let sid = random_sid();
+        let directory = tempdir();
+        assert!(!contains(&directory, &sid).expect("read"));
+        grant(&directory, &sid, GENERIC_ALL).expect("grant");
+        assert!(contains(&directory, &sid).expect("read"));
+        remove(&directory, &sid).expect("remove");
+        assert!(!contains(&directory, &sid).expect("read"));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    fn random_sid() -> Sid {
+        let sub = std::process::id().wrapping_mul(2_654_435_761);
+        let mut bytes = vec![1u8, 1u8, 0, 0, 0, 0, 0, 5];
+        bytes.extend_from_slice(&sub.to_le_bytes());
+        Sid(bytes)
+    }
+
+    fn tempdir() -> std::path::PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let path = std::env::temp_dir().join(format!("mkbox-acl-{stamp}"));
+        let _ = std::fs::create_dir_all(&path);
+        path
+    }
+}

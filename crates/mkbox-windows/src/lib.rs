@@ -5,6 +5,8 @@
 //! Windows security APIs it calls are unsafe.
 
 #[cfg(windows)]
+mod acl;
+#[cfg(windows)]
 mod credentials;
 #[cfg(windows)]
 mod desktop;
@@ -13,6 +15,8 @@ mod spawn;
 #[cfg(windows)]
 mod token;
 
+#[cfg(windows)]
+pub use acl::{Sid, contains, deny, grant, remove};
 #[cfg(windows)]
 pub use credentials::SandboxCredentials;
 #[cfg(windows)]
