@@ -6,12 +6,37 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, HDESK};
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseDesktop, CreateDesktopW, GetProcessWindowStation, HDESK,
+};
+
+use crate::acl::Sid;
 
 /// The desktop access mask.
 const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
+/// Window station rights that let the account attach and read, but not change
+/// the station's access list.
+const WINSTA_GRANT: u32 = 0x0002_037F;
 /// Grants the desktop to the restricting groups a sandboxed token checks against.
 const DESKTOP_SDDL: &str = "D:(A;;GA;;;WD)(A;;GA;;;SY)";
+
+/// Grant the sandbox account rights on the current window station.
+///
+/// When `lpDesktop` names a desktop, the logon service skips the window station
+/// grant it would otherwise make, and the account fails to initialize its user
+/// DLLs without one.
+///
+/// # Errors
+///
+/// Returns the operating system error when the station or its access list
+/// cannot be reached.
+pub fn grant_on_window_station(sid: &Sid) -> io::Result<()> {
+    let station = unsafe { GetProcessWindowStation() };
+    if station.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    crate::acl::grant_user_object(station, sid, WINSTA_GRANT)
+}
 
 /// A desktop owned by the parent and granted to the sandbox's restricting
 /// groups, so a restricted token can start a process on it.

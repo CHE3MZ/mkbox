@@ -14,8 +14,10 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, CONTAINER_INHERIT_ACE, CopySid, DACL_SECURITY_INFORMATION, EqualSid,
-    GetAce, GetLengthSid, GetTokenInformation, LookupAccountNameW, OBJECT_INHERIT_ACE,
-    PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    GetAce, GetLengthSid, GetSecurityDescriptorDacl, GetTokenInformation, GetUserObjectSecurity,
+    InitializeSecurityDescriptor, LookupAccountNameW, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR,
+    PSID, SECURITY_DESCRIPTOR, SetSecurityDescriptorDacl, SetUserObjectSecurity, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -138,6 +140,92 @@ impl Sid {
         unsafe { LocalFree(text as HLOCAL) };
         Ok(value)
     }
+}
+
+/// Grant `sid` access to a kernel user object (a window station or desktop)
+/// through its handle.
+///
+/// # Errors
+///
+/// Returns the operating system error when the object's access list cannot be
+/// read or written.
+pub fn grant_user_object(object: HANDLE, sid: &Sid, rights: u32) -> io::Result<()> {
+    let information = DACL_SECURITY_INFORMATION;
+    let mut needed = 0u32;
+    unsafe {
+        GetUserObjectSecurity(
+            object,
+            &raw const information,
+            ptr::null_mut(),
+            0,
+            &raw mut needed,
+        );
+    }
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0u8; needed as usize];
+    let read = unsafe {
+        GetUserObjectSecurity(
+            object,
+            &raw const information,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &raw mut needed,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let descriptor: PSECURITY_DESCRIPTOR = buffer.as_mut_ptr().cast();
+    let mut present = 0i32;
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut defaulted = 0i32;
+    if unsafe {
+        GetSecurityDescriptorDacl(
+            descriptor,
+            &raw mut present,
+            &raw mut dacl,
+            &raw mut defaulted,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let old = if present == 0 { ptr::null_mut() } else { dacl };
+    if unsafe { acl_has_sid(old, sid) } {
+        return Ok(());
+    }
+
+    let entry = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: rights,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: 0,
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: ptr::null_mut(),
+            MultipleTrusteeOperation: 0,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: sid.as_ptr().cast::<u16>(),
+        },
+    };
+    let mut updated: *mut ACL = ptr::null_mut();
+    let status = unsafe { SetEntriesInAclW(1, &raw const entry, old, &raw mut updated) };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status.cast_signed()));
+    }
+    let mut absolute: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    let initialized = unsafe { InitializeSecurityDescriptor((&raw mut absolute).cast(), 1) };
+    let stored = unsafe { SetSecurityDescriptorDacl((&raw mut absolute).cast(), 1, updated, 0) };
+    let applied = unsafe {
+        SetUserObjectSecurity(object, &raw const information, (&raw mut absolute).cast())
+    };
+    unsafe { LocalFree(updated as HLOCAL) };
+    if initialized == 0 || stored == 0 || applied == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Grant `sid` inheriting access on `path`.

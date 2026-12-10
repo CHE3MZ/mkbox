@@ -103,6 +103,7 @@ pub fn spawn(
     let credentials = credentials::read()?;
     let sid = Sid::from_account(&credentials.user)?;
     fs::apply(filesystem, &sid)?;
+    crate::desktop::grant_on_window_station(&sid)?;
     let mut desktop = PrivateDesktop::create()?;
     let (process, job) = launch(program, args, cwd, env, &credentials, &mut desktop)?;
     Ok(SandboxProcess {
@@ -258,6 +259,9 @@ fn build_command_line(program: &str, args: &[String]) -> String {
 }
 
 fn quote(value: &str) -> String {
+    if !value.is_empty() && !value.contains([' ', '\t', '"']) {
+        return value.to_owned();
+    }
     let mut quoted = String::from('"');
     for character in value.chars() {
         if character == '"' {
