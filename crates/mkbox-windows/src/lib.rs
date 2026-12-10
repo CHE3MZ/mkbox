@@ -18,6 +18,8 @@ mod probe;
 mod spawn;
 #[cfg(windows)]
 mod token;
+#[cfg(windows)]
+pub mod wfp;
 
 #[cfg(windows)]
 pub use acl::{Sid, contains, deny, grant, remove};
