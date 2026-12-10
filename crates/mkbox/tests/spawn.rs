@@ -8,6 +8,28 @@ use mkbox::{
 };
 
 #[test]
+fn an_unsandboxed_command_runs() {
+    let (program, args) = if cfg!(windows) {
+        ("cmd", vec!["/C".to_owned(), "exit 0".to_owned()])
+    } else {
+        ("true", Vec::new())
+    };
+    let command = Command {
+        program: program.to_owned(),
+        args,
+        cwd: PathBuf::from("."),
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        clear_env: false,
+    };
+    let status = mkbox::run_unsandboxed(&command)
+        .expect("spawn unsandboxed")
+        .wait()
+        .expect("wait");
+    assert!(status.success());
+}
+
+#[test]
 fn a_tier_without_a_backend_reports_unavailable() {
     let command = Command {
         program: "true".to_owned(),

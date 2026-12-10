@@ -154,6 +154,31 @@ pub fn run_restricted(program: &str, args: &[String], cwd: &std::path::Path) -> 
     mkbox_windows::run_restricted_child(program, args, cwd)
 }
 
+/// Run `command` with no sandbox at all.
+///
+/// This is the widened path an approval retry uses when a confinement refuses a
+/// step. The command keeps its environment and working directory, but no
+/// backend restricts it.
+///
+/// # Errors
+///
+/// Returns the IO error from spawning the process.
+pub fn run_unsandboxed(command: &Command) -> io::Result<Child> {
+    let mut process = std::process::Command::new(&command.program);
+    process.args(&command.args);
+    if !command.cwd.as_os_str().is_empty() {
+        process.current_dir(&command.cwd);
+    }
+    if command.clear_env {
+        process.env_clear();
+    }
+    for name in &command.env_remove {
+        process.env_remove(name);
+    }
+    process.envs(command.env.iter().map(|(key, value)| (key, value)));
+    process.spawn()
+}
+
 /// Spawn `command` under `policy`.
 ///
 /// `selection` picks the backend, `platform` is the OS to target, and

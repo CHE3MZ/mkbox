@@ -18,6 +18,6 @@ pub use mkbox_core::{
     SandboxPolicy, Tier, VERSION, ViolationAction, ViolationsConfig, WindowsConfig, WindowsOptions,
     WindowsTier, resolve, resolve_filesystem, resolve_policy,
 };
-pub use run::{SandboxedProcess, availability, spawn};
+pub use run::{SandboxedProcess, availability, run_unsandboxed, spawn};
 #[cfg(windows)]
 pub use run::{install_fence, run_restricted, uninstall_fence};
