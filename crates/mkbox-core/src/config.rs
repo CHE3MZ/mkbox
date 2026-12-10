@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 
-use crate::backend::Selection;
+use crate::backend::{BackendOptions, LinuxOptions, MacosOptions, Selection, WindowsOptions};
 use crate::error::{Result, SandboxError};
 use crate::policy::{
     DomainRule, FilesystemPolicy, IpCidr, NetworkPolicy, PathEntry, SandboxPolicy,
@@ -104,6 +104,23 @@ impl Config {
     #[must_use]
     pub fn selection(&self) -> Selection {
         self.backend.into()
+    }
+
+    /// The backend tuning this config asks for.
+    #[must_use]
+    pub fn backend_options(&self) -> BackendOptions {
+        BackendOptions {
+            linux: LinuxOptions {
+                bwrap_path: self.linux.bwrap_path.clone(),
+            },
+            macos: MacosOptions {
+                allow_apple_events: self.macos.allow_apple_events,
+                allow_mach_lookup: self.macos.allow_mach_lookup.clone(),
+            },
+            windows: WindowsOptions {
+                proxy_port_range: self.windows.proxy_range(),
+            },
+        }
     }
 
     /// Build the policy for this config, optionally using a named profile.
@@ -667,6 +684,25 @@ mod tests {
         assert_eq!(config.violations.on, ViolationAction::Warn);
         assert!(config.linux.landlock);
         assert_eq!(config.windows.tier, WindowsTier::Auto);
+    }
+
+    #[test]
+    fn backend_options_follow_the_platform_blocks() {
+        let config = parse(
+            r#"{
+                "version": 1,
+                "linux": { "bwrap_path": "/opt/bwrap" },
+                "macos": { "allow_mach_lookup": ["com.apple.system.logger"] },
+                "windows": { "proxy_port_range": [60090, 60100] }
+            }"#,
+        );
+        let options = config.backend_options();
+        assert_eq!(options.linux.bwrap_path, Some(PathBuf::from("/opt/bwrap")));
+        assert_eq!(
+            options.macos.allow_mach_lookup,
+            vec!["com.apple.system.logger".to_owned()]
+        );
+        assert_eq!(options.windows.proxy_port_range, (60090, 60100));
     }
 
     #[test]

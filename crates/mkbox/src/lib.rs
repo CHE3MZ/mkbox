@@ -10,12 +10,13 @@
 pub mod run;
 
 pub use mkbox_core::{
-    Availability, BackendName, BackendSelection, CONFIG_VERSION, Command, Config, DegradedReason,
-    DomainRule, EnvironmentConfig, FilesystemConfig, FilesystemPolicy, IpCidr, LinuxConfig,
-    MacosConfig, NetworkConfig, NetworkEnforcement, NetworkPolicy, PathEntry, Platform,
-    PolicyRequirements, PreparedCommand, ProcessConfig, ProfileConfig, Resolution, ResolveContext,
-    Result, SandboxCapabilities, SandboxError, SandboxPolicy, Tier, VERSION, ViolationAction,
-    ViolationsConfig, WindowsConfig, WindowsTier, resolve, resolve_filesystem, resolve_policy,
+    Availability, BackendName, BackendOptions, BackendSelection, CONFIG_VERSION, Command, Config,
+    DegradedReason, DomainRule, EnvironmentConfig, FilesystemConfig, FilesystemPolicy, IpCidr,
+    LinuxConfig, LinuxOptions, MacosConfig, MacosOptions, NetworkConfig, NetworkEnforcement,
+    NetworkPolicy, PathEntry, Platform, PolicyRequirements, PreparedCommand, ProcessConfig,
+    ProfileConfig, Resolution, ResolveContext, Result, SandboxCapabilities, SandboxError,
+    SandboxPolicy, Tier, VERSION, ViolationAction, ViolationsConfig, WindowsConfig, WindowsOptions,
+    WindowsTier, resolve, resolve_filesystem, resolve_policy,
 };
 pub use run::{SandboxedProcess, availability, spawn};
 #[cfg(windows)]

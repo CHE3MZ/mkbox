@@ -6,7 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use mkbox_core::{Command, PathEntry, PreparedCommand, Result, SandboxError, SandboxPolicy};
+use mkbox_core::{
+    Command, MacosOptions, PathEntry, PreparedCommand, Result, SandboxError, SandboxPolicy,
+};
 
 /// The macOS launcher that applies a Seatbelt profile.
 pub const SEATBELT_EXECUTABLE: &str = "/usr/bin/sandbox-exec";
@@ -26,11 +28,12 @@ pub fn prepare(
     policy: &SandboxPolicy,
     command: &Command,
     proxy_port: Option<u16>,
+    options: &MacosOptions,
 ) -> Result<PreparedCommand> {
     ensure_resolved(policy)?;
     let mut args = vec![
         "-p".to_owned(),
-        build_profile(policy, proxy_port),
+        build_profile(policy, proxy_port, options),
         "--".to_owned(),
         command.program.clone(),
     ];
@@ -79,7 +82,11 @@ fn ensure_resolved(policy: &SandboxPolicy) -> Result<()> {
     Ok(())
 }
 
-fn build_profile(policy: &SandboxPolicy, proxy_port: Option<u16>) -> String {
+fn build_profile(
+    policy: &SandboxPolicy,
+    proxy_port: Option<u16>,
+    options: &MacosOptions,
+) -> String {
     let filesystem = &policy.filesystem;
     let mut lines = vec![
         "(version 1)".to_owned(),
@@ -89,6 +96,16 @@ fn build_profile(policy: &SandboxPolicy, proxy_port: Option<u16>) -> String {
         "(allow signal (target self))".to_owned(),
         "(allow sysctl-read)".to_owned(),
     ];
+
+    if options.allow_apple_events {
+        lines.push("(allow appleevent-send)".to_owned());
+    }
+    for service in &options.allow_mach_lookup {
+        lines.push(format!(
+            "(allow mach-lookup (global-name {}))",
+            sbpl_string(Path::new(service))
+        ));
+    }
 
     if filesystem
         .deny_read
@@ -148,7 +165,9 @@ fn sbpl_string(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{SEATBELT_EXECUTABLE, prepare};
-    use mkbox_core::{Command, FilesystemPolicy, PathEntry, SandboxError, SandboxPolicy};
+    use mkbox_core::{
+        Command, FilesystemPolicy, MacosOptions, PathEntry, SandboxError, SandboxPolicy,
+    };
     use std::path::PathBuf;
 
     fn command() -> Command {
@@ -163,7 +182,7 @@ mod tests {
     }
 
     fn prepared(policy: &SandboxPolicy) -> mkbox_core::PreparedCommand {
-        prepare(policy, &command(), None).expect("prepare should succeed")
+        prepare(policy, &command(), None, &MacosOptions::default()).expect("prepare should succeed")
     }
 
     fn profile(policy: &SandboxPolicy) -> String {
@@ -278,14 +297,20 @@ mod tests {
             deny_read: vec![PathEntry::glob("**/.env")],
             ..FilesystemPolicy::default()
         });
-        let error = prepare(&policy, &command(), None).expect_err("glob should be rejected");
+        let error = prepare(&policy, &command(), None, &MacosOptions::default())
+            .expect_err("glob should be rejected");
         assert!(matches!(error, SandboxError::InvalidPolicy(_)));
     }
 
     #[test]
     fn a_proxy_allows_only_its_loopback_port() {
-        let prepared = prepare(&SandboxPolicy::default(), &command(), Some(3128))
-            .expect("prepare should succeed");
+        let prepared = prepare(
+            &SandboxPolicy::default(),
+            &command(),
+            Some(3128),
+            &MacosOptions::default(),
+        )
+        .expect("prepare should succeed");
         let profile = &prepared.args[1];
         assert!(profile.contains("(allow network-outbound (remote ip \"localhost:3128\"))"));
         assert!(!profile.contains("network-bind"));
@@ -295,6 +320,19 @@ mod tests {
                 .iter()
                 .any(|(name, value)| name == "HTTPS_PROXY" && value == "http://127.0.0.1:3128")
         );
+    }
+
+    #[test]
+    fn tuning_allows_apple_events_and_mach_lookups() {
+        let options = MacosOptions {
+            allow_apple_events: true,
+            allow_mach_lookup: vec!["com.apple.system.logger".to_owned()],
+        };
+        let prepared = prepare(&SandboxPolicy::default(), &command(), None, &options)
+            .expect("prepare should succeed");
+        let profile = &prepared.args[1];
+        assert!(profile.contains("(allow appleevent-send)"));
+        assert!(profile.contains("(allow mach-lookup (global-name \"com.apple.system.logger\"))"));
     }
 
     #[test]

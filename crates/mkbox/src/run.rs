@@ -4,8 +4,8 @@ use std::io;
 use std::process::{Child, ExitStatus};
 
 use mkbox_core::{
-    Availability, BackendSelection, Command, Platform, Resolution, Result, SandboxError,
-    SandboxPolicy, Tier, resolve,
+    Availability, BackendOptions, BackendSelection, Command, Platform, Resolution, Result,
+    SandboxError, SandboxPolicy, Tier, resolve,
 };
 
 /// A spawned sandboxed process.
@@ -170,20 +170,21 @@ pub fn spawn(
     selection: BackendSelection,
     platform: Platform,
     availability: Availability,
+    options: &BackendOptions,
 ) -> Result<SandboxedProcess> {
     let resolution = resolve(selection, platform, availability, policy)?;
 
     #[cfg(target_os = "linux")]
     {
         if resolution.tier == Tier::LinuxBwrap {
-            return spawn_linux(policy, command, resolution);
+            return spawn_linux(policy, command, resolution, options);
         }
     }
 
     #[cfg(target_os = "macos")]
     {
         if resolution.tier == Tier::MacosSeatbelt {
-            return spawn_macos(policy, command, resolution);
+            return spawn_macos(policy, command, resolution, options);
         }
     }
 
@@ -193,7 +194,7 @@ pub fn spawn(
             resolution.tier,
             Tier::WindowsElevated | Tier::WindowsRestricted
         ) {
-            return spawn_windows(policy, command, resolution);
+            return spawn_windows(policy, command, resolution, options);
         }
     }
 
@@ -211,6 +212,7 @@ fn spawn_linux(
     policy: &SandboxPolicy,
     command: &Command,
     resolution: Resolution,
+    options: &BackendOptions,
 ) -> Result<SandboxedProcess> {
     let context = mkbox_core::ResolveContext::new(command.cwd.clone());
     let resolved = mkbox_core::resolve_policy(policy, &context)?;
@@ -227,12 +229,16 @@ fn spawn_linux(
         sandbox_path: bridge.sandbox_socket.clone(),
         port: bridge.relay_port,
     });
-    let options = mkbox_linux::BwrapOptions {
+    let bwrap = mkbox_linux::BwrapOptions {
+        bwrap: options
+            .linux
+            .bwrap_path
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from("bwrap")),
         apply_helper: mkbox_linux::locate_apply_helper(),
         proxy,
-        ..mkbox_linux::BwrapOptions::default()
     };
-    let prepared = mkbox_linux::prepare(&resolved, command, &options)?;
+    let prepared = mkbox_linux::prepare(&resolved, command, &bwrap)?;
     let mut process = spawn_prepared(&prepared, &command.cwd, resolution)?;
     process.bridge = bridge;
     Ok(process)
@@ -302,6 +308,7 @@ fn spawn_macos(
     policy: &SandboxPolicy,
     command: &Command,
     resolution: Resolution,
+    options: &BackendOptions,
 ) -> Result<SandboxedProcess> {
     let context = mkbox_core::ResolveContext::new(command.cwd.clone());
     let resolved = mkbox_core::resolve_policy(policy, &context)?;
@@ -315,7 +322,7 @@ fn spawn_macos(
                 })?,
         )
     };
-    let prepared = mkbox_macos::prepare(&resolved, command, proxy_port)?;
+    let prepared = mkbox_macos::prepare(&resolved, command, proxy_port, &options.macos)?;
     spawn_prepared(&prepared, &command.cwd, resolution)
 }
 
@@ -324,16 +331,23 @@ fn spawn_windows(
     policy: &SandboxPolicy,
     command: &Command,
     resolution: Resolution,
+    options: &BackendOptions,
 ) -> Result<SandboxedProcess> {
     let context = mkbox_core::ResolveContext::new(command.cwd.clone());
     let resolved = mkbox_core::resolve_policy(policy, &context)?;
+    let port_range = options.windows.proxy_port_range;
+    if port_range.0 > port_range.1 || port_range.1 - port_range.0 > 64 {
+        return Err(SandboxError::InvalidPolicy(format!(
+            "the proxy port range must be ordered and at most 64 wide: {port_range:?}"
+        )));
+    }
     let proxy_port = if resolved.network.allowed_domains.is_empty() {
         None
     } else {
         Some(
             mkbox_net::Proxy::spawn_in_range(
                 mkbox_net::ProxyPolicy::new(resolved.network.clone()),
-                mkbox_windows::wfp::DEFAULT_PROXY_PORT_RANGE,
+                port_range,
             )
             .map_err(|error| {
                 SandboxError::Spawn(format!("could not start the network proxy: {error}"))

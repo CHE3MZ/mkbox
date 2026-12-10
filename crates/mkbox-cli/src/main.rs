@@ -423,7 +423,15 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
         );
     }
 
-    let mut process = mkbox::spawn(&policy, &command, selection, platform, availability)?;
+    let options = config.backend_options();
+    let mut process = mkbox::spawn(
+        &policy,
+        &command,
+        selection,
+        platform,
+        availability,
+        &options,
+    )?;
     let status = wait_with_timeout(&mut process, timeout)?;
     if status.success() {
         Ok(())

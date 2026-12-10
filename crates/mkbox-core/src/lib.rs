@@ -12,8 +12,9 @@ pub mod policy;
 pub mod resolve;
 
 pub use backend::{
-    Availability, DegradedReason, NetworkEnforcement, Platform, PolicyRequirements, Resolution,
-    SandboxCapabilities, Selection as BackendSelection, Tier, resolve,
+    Availability, BackendOptions, DegradedReason, LinuxOptions, MacosOptions, NetworkEnforcement,
+    Platform, PolicyRequirements, Resolution, SandboxCapabilities, Selection as BackendSelection,
+    Tier, WindowsOptions, resolve,
 };
 pub use command::{Command, PreparedCommand};
 pub use config::{

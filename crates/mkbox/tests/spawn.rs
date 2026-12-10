@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use mkbox::{
-    Availability, BackendSelection, Command, Platform, SandboxError, SandboxPolicy, spawn,
+    Availability, BackendOptions, BackendSelection, Command, Platform, SandboxError, SandboxPolicy,
+    spawn,
 };
 
 #[test]
@@ -26,6 +27,7 @@ fn a_tier_without_a_backend_reports_unavailable() {
         BackendSelection::Psec,
         Platform::Windows,
         availability,
+        &BackendOptions::default(),
     )
     .expect_err("the psec backend is not implemented");
     assert!(matches!(error, SandboxError::BackendUnavailable { .. }));

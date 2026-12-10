@@ -1,7 +1,51 @@
 //! Backend selection and the capabilities each backend can enforce.
 
+use std::path::PathBuf;
+
 use crate::error::{Result, SandboxError};
 use crate::policy::SandboxPolicy;
+
+/// Backend tuning read from a config file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BackendOptions {
+    /// Linux tuning.
+    pub linux: LinuxOptions,
+    /// macOS tuning.
+    pub macos: MacosOptions,
+    /// Windows tuning.
+    pub windows: WindowsOptions,
+}
+
+/// Linux backend tuning.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinuxOptions {
+    /// A specific bubblewrap path, or the system one.
+    pub bwrap_path: Option<PathBuf>,
+}
+
+/// macOS backend tuning.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MacosOptions {
+    /// Whether Apple events are allowed.
+    pub allow_apple_events: bool,
+    /// Mach service names the sandbox may look up.
+    pub allow_mach_lookup: Vec<String>,
+}
+
+/// Windows backend tuning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsOptions {
+    /// The proxy port range the fence permits.
+    pub proxy_port_range: (u16, u16),
+}
+
+impl Default for WindowsOptions {
+    fn default() -> Self {
+        Self {
+            proxy_port_range: (60080, 60089),
+        }
+    }
+}
 
 /// The backend the caller asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
