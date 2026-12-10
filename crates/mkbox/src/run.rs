@@ -20,14 +20,43 @@ pub struct SandboxedProcess {
 }
 
 /// The running process, in whatever form the backend produced.
-#[derive(Debug)]
 enum Inner {
     /// A child from the standard library.
     #[cfg_attr(windows, allow(dead_code))]
     Child(Child),
+    /// A process running under a pseudo-terminal.
+    #[cfg(unix)]
+    Pty(PtyProcess),
     /// A process running as the provisioned Windows account.
     #[cfg(windows)]
     Windows(mkbox_windows::SandboxProcess),
+}
+
+impl std::fmt::Debug for Inner {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Child(_) => formatter.write_str("Child"),
+            #[cfg(unix)]
+            Self::Pty(_) => formatter.write_str("Pty"),
+            #[cfg(windows)]
+            Self::Windows(_) => formatter.write_str("Windows"),
+        }
+    }
+}
+
+/// A process attached to a pseudo-terminal.
+#[cfg(unix)]
+struct PtyProcess {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    master: Box<dyn portable_pty::MasterPty + Send>,
+}
+
+/// Convert a `portable-pty` exit status into the standard-library one.
+#[cfg(unix)]
+fn standard_status(status: &portable_pty::ExitStatus) -> ExitStatus {
+    use std::os::unix::process::ExitStatusExt;
+    let code = i32::try_from((status.exit_code() & 0xFF) << 8).unwrap_or(0);
+    ExitStatus::from_raw(code)
 }
 
 impl SandboxedProcess {
@@ -57,6 +86,8 @@ impl SandboxedProcess {
     pub fn id(&self) -> u32 {
         match &self.inner {
             Inner::Child(child) => child.id(),
+            #[cfg(unix)]
+            Inner::Pty(pty) => pty.child.process_id().unwrap_or(0),
             #[cfg(windows)]
             Inner::Windows(process) => process.id(),
         }
@@ -69,6 +100,8 @@ impl SandboxedProcess {
     pub fn child(&mut self) -> Option<&mut Child> {
         match &mut self.inner {
             Inner::Child(child) => Some(child),
+            #[cfg(unix)]
+            Inner::Pty(_) => None,
             #[cfg(windows)]
             Inner::Windows(_) => None,
         }
@@ -82,6 +115,11 @@ impl SandboxedProcess {
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         match &mut self.inner {
             Inner::Child(child) => child.try_wait(),
+            #[cfg(unix)]
+            Inner::Pty(pty) => pty
+                .child
+                .try_wait()
+                .map(|status| status.map(|status| standard_status(&status))),
             #[cfg(windows)]
             Inner::Windows(process) => process.try_wait(),
         }
@@ -92,8 +130,28 @@ impl SandboxedProcess {
     pub fn take_output(&mut self) -> Option<std::fs::File> {
         match &mut self.inner {
             Inner::Child(_) => None,
+            #[cfg(unix)]
+            Inner::Pty(_) => None,
             #[cfg(windows)]
             Inner::Windows(process) => process.take_output(),
+        }
+    }
+
+    /// Take the reader for a pseudo-terminal's output, when one was used.
+    #[cfg(unix)]
+    pub fn take_reader(&mut self) -> Option<Box<dyn std::io::Read + Send>> {
+        match &mut self.inner {
+            Inner::Pty(pty) => pty.master.try_clone_reader().ok(),
+            Inner::Child(_) => None,
+        }
+    }
+
+    /// Take the writer for a pseudo-terminal's input, when one was used.
+    #[cfg(unix)]
+    pub fn take_writer(&mut self) -> Option<Box<dyn std::io::Write + Send>> {
+        match &mut self.inner {
+            Inner::Pty(pty) => pty.master.take_writer().ok(),
+            Inner::Child(_) => None,
         }
     }
 
@@ -105,6 +163,8 @@ impl SandboxedProcess {
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
         match &mut self.inner {
             Inner::Child(child) => child.wait(),
+            #[cfg(unix)]
+            Inner::Pty(pty) => pty.child.wait().map(|status| standard_status(&status)),
             #[cfg(windows)]
             Inner::Windows(process) => process.wait(),
         }
@@ -118,6 +178,8 @@ impl SandboxedProcess {
     pub fn kill(&mut self) -> io::Result<()> {
         match &mut self.inner {
             Inner::Child(child) => child.kill(),
+            #[cfg(unix)]
+            Inner::Pty(pty) => pty.child.kill(),
             #[cfg(windows)]
             Inner::Windows(process) => process.kill(),
         }
@@ -447,7 +509,7 @@ fn spawn_linux(
         proxy,
     };
     let prepared = mkbox_linux::prepare(resolved, command, &bwrap)?;
-    let mut process = spawn_prepared(&prepared, &command.cwd, resolution)?;
+    let mut process = spawn_prepared(&prepared, &command.cwd, resolution, options.pty)?;
     process.bridge = bridge;
     process.violations = violations;
     Ok(process)
@@ -520,7 +582,7 @@ fn spawn_macos(
     violations: Arc<Mutex<Vec<Violation>>>,
 ) -> Result<SandboxedProcess> {
     let prepared = mkbox_macos::prepare(resolved, command, proxy_port, &options.macos)?;
-    let mut process = spawn_prepared(&prepared, &command.cwd, resolution)?;
+    let mut process = spawn_prepared(&prepared, &command.cwd, resolution, options.pty)?;
     process.violations = violations;
     Ok(process)
 }
@@ -574,7 +636,11 @@ fn spawn_prepared(
     prepared: &mkbox_core::PreparedCommand,
     cwd: &std::path::Path,
     resolution: Resolution,
+    pty: bool,
 ) -> Result<SandboxedProcess> {
+    if pty {
+        return spawn_pty_process(prepared, cwd, resolution);
+    }
     let mut command = std::process::Command::new(&prepared.program);
     command.args(&prepared.args).current_dir(cwd);
     if prepared.clear_env {
@@ -601,4 +667,85 @@ fn spawn_prepared(
         #[cfg(target_os = "linux")]
         bridge: None,
     })
+}
+
+/// Run the launcher under a pseudo-terminal.
+#[cfg(unix)]
+fn spawn_pty_process(
+    prepared: &mkbox_core::PreparedCommand,
+    cwd: &std::path::Path,
+    resolution: Resolution,
+) -> Result<SandboxedProcess> {
+    let pty_system = portable_pty::native_pty_system();
+    let size = portable_pty::PtySize {
+        rows: 24,
+        cols: 80,
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    let pair = pty_system.openpty(size).map_err(|error| {
+        SandboxError::Spawn(format!("could not open a pseudo-terminal: {error}"))
+    })?;
+
+    let mut builder = portable_pty::CommandBuilder::new(&prepared.program);
+    builder.args(&prepared.args);
+    builder.cwd(cwd);
+    if prepared.clear_env {
+        builder.env_clear();
+    }
+    for name in &prepared.env_remove {
+        builder.env_remove(name);
+    }
+    for (key, value) in &prepared.env {
+        builder.env(key, value);
+    }
+
+    let child = pair.slave.spawn_command(builder).map_err(|error| {
+        SandboxError::Spawn(format!(
+            "could not run {}: {error}",
+            prepared.program.display()
+        ))
+    })?;
+    drop(pair.slave);
+    Ok(SandboxedProcess {
+        resolution,
+        inner: Inner::Pty(PtyProcess {
+            child,
+            master: pair.master,
+        }),
+        violations: Arc::new(Mutex::new(Vec::new())),
+        #[cfg(target_os = "linux")]
+        bridge: None,
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::spawn_pty_process;
+    use mkbox_core::{PreparedCommand, Resolution, Tier};
+    use std::io::Read;
+
+    #[test]
+    fn a_pty_process_reports_output_and_status() {
+        let prepared = PreparedCommand {
+            program: std::path::PathBuf::from("/bin/sh"),
+            args: vec!["-c".to_owned(), "printf pty-ok; exit 3".to_owned()],
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            clear_env: false,
+        };
+        let resolution = Resolution {
+            tier: Tier::LinuxBwrap,
+            capabilities: Tier::LinuxBwrap.capabilities(),
+            degraded: None,
+        };
+        let mut process = spawn_pty_process(&prepared, std::path::Path::new("/"), resolution)
+            .expect("spawn under a pty");
+        let mut reader = process.take_reader().expect("pty reader");
+        let mut text = String::new();
+        reader.read_to_string(&mut text).expect("read the pty");
+        let status = process.wait().expect("wait");
+        assert!(text.contains("pty-ok"), "captured: {text:?}");
+        assert_eq!(status.code(), Some(3));
+    }
 }

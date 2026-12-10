@@ -110,6 +110,7 @@ impl Config {
     #[must_use]
     pub fn backend_options(&self) -> BackendOptions {
         BackendOptions {
+            pty: false,
             linux: LinuxOptions {
                 bwrap_path: self.linux.bwrap_path.clone(),
             },

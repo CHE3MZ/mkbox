@@ -8,6 +8,8 @@ use crate::policy::SandboxPolicy;
 /// Backend tuning read from a config file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BackendOptions {
+    /// Whether the command runs under a pseudo-terminal.
+    pub pty: bool,
     /// Linux tuning.
     pub linux: LinuxOptions,
     /// macOS tuning.

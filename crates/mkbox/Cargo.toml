@@ -22,5 +22,8 @@ mkbox-net.workspace = true
 mkbox-net.workspace = true
 mkbox-windows.workspace = true
 
+[target."cfg(unix)".dependencies]
+portable-pty = "0.9.0"
+
 [lints]
 workspace = true

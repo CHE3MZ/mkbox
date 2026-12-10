@@ -84,6 +84,10 @@ struct Cli {
     #[arg(long)]
     id: Option<String>,
 
+    /// Run the command under a pseudo-terminal.
+    #[arg(long)]
+    pty: bool,
+
     /// Use a JSON output format.
     #[arg(short = 'j', long)]
     json: bool,
@@ -431,7 +435,8 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
         );
     }
 
-    let options = config.backend_options();
+    let mut options = config.backend_options();
+    options.pty = cli.pty;
     let mut process = mkbox::spawn(
         &policy,
         &command,
@@ -475,6 +480,20 @@ fn forward_streams(process: &mut mkbox::SandboxedProcess) -> Vec<std::thread::Jo
         readers.push(std::thread::spawn(move || {
             let _ = std::io::copy(&mut output, &mut std::io::stdout());
         }));
+    }
+    #[cfg(unix)]
+    {
+        if let Some(mut reader) = process.take_reader() {
+            readers.push(std::thread::spawn(move || {
+                let _ = std::io::copy(&mut reader, &mut std::io::stdout());
+            }));
+        }
+        if let Some(mut writer) = process.take_writer() {
+            std::thread::spawn(move || {
+                let mut stdin = std::io::stdin();
+                let _ = std::io::copy(&mut stdin, &mut writer);
+            });
+        }
     }
     readers
 }
