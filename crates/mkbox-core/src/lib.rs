@@ -17,7 +17,9 @@ pub use backend::{
 };
 pub use command::{Command, PreparedCommand};
 pub use config::{
-    BackendName, CONFIG_VERSION, Config, FilesystemConfig, NetworkConfig, ProfileConfig,
+    BackendName, CONFIG_VERSION, Config, EnvironmentConfig, FilesystemConfig, LinuxConfig,
+    MacosConfig, NetworkConfig, ProcessConfig, ProfileConfig, ViolationAction, ViolationsConfig,
+    WindowsConfig, WindowsTier,
 };
 pub use error::{Result, SandboxError};
 pub use policy::{DomainRule, FilesystemPolicy, IpCidr, NetworkPolicy, PathEntry, SandboxPolicy};

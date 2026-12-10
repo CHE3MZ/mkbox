@@ -61,6 +61,24 @@ pub struct Config {
     /// The default network policy.
     #[serde(default)]
     pub network: NetworkConfig,
+    /// The default environment handling.
+    #[serde(default)]
+    pub environment: EnvironmentConfig,
+    /// The default process settings.
+    #[serde(default)]
+    pub process: ProcessConfig,
+    /// How violations are reported.
+    #[serde(default)]
+    pub violations: ViolationsConfig,
+    /// Linux backend tuning.
+    #[serde(default)]
+    pub linux: LinuxConfig,
+    /// macOS backend tuning.
+    #[serde(default)]
+    pub macos: MacosConfig,
+    /// Windows backend tuning.
+    #[serde(default)]
+    pub windows: WindowsConfig,
 }
 
 impl Default for Config {
@@ -71,6 +89,12 @@ impl Default for Config {
             profiles: BTreeMap::new(),
             filesystem: FilesystemConfig::default(),
             network: NetworkConfig::default(),
+            environment: EnvironmentConfig::default(),
+            process: ProcessConfig::default(),
+            violations: ViolationsConfig::default(),
+            linux: LinuxConfig::default(),
+            macos: MacosConfig::default(),
+            windows: WindowsConfig::default(),
         }
     }
 }
@@ -196,6 +220,152 @@ impl NetworkConfig {
     }
 }
 
+/// The environment block of a config file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentConfig {
+    /// Whether the child starts from the caller's environment.
+    #[serde(default = "default_true")]
+    pub inherit: bool,
+    /// Variables to set.
+    #[serde(default)]
+    pub set: BTreeMap<String, String>,
+    /// Variables to remove.
+    #[serde(default)]
+    pub unset: Vec<String>,
+}
+
+impl Default for EnvironmentConfig {
+    fn default() -> Self {
+        Self {
+            inherit: true,
+            set: BTreeMap::new(),
+            unset: Vec::new(),
+        }
+    }
+}
+
+/// The process block of a config file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessConfig {
+    /// The working directory, overridden by `--dir`.
+    #[serde(default = "default_workdir")]
+    pub workdir: PathBuf,
+    /// The timeout in seconds, overridden by `--timeout`.
+    #[serde(default = "default_timeout")]
+    pub timeout_seconds: u64,
+}
+
+impl Default for ProcessConfig {
+    fn default() -> Self {
+        Self {
+            workdir: default_workdir(),
+            timeout_seconds: default_timeout(),
+        }
+    }
+}
+
+/// The violations block of a config file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViolationsConfig {
+    /// How a violation is reported.
+    #[serde(default)]
+    pub on: ViolationAction,
+}
+
+/// What to do when the sandbox reports a violation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViolationAction {
+    /// Report the violation and continue.
+    #[default]
+    Warn,
+    /// Treat the violation as a failure.
+    Error,
+}
+
+/// The Linux block of a config file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinuxConfig {
+    /// A specific bubblewrap path, or the system one.
+    #[serde(default)]
+    pub bwrap_path: Option<PathBuf>,
+    /// Whether nested user namespaces are allowed.
+    #[serde(default)]
+    pub allow_nested_user_namespaces: bool,
+    /// Whether the Landlock layer is applied.
+    #[serde(default = "default_true")]
+    pub landlock: bool,
+}
+
+impl Default for LinuxConfig {
+    fn default() -> Self {
+        Self {
+            bwrap_path: None,
+            allow_nested_user_namespaces: false,
+            landlock: true,
+        }
+    }
+}
+
+/// The macOS block of a config file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MacosConfig {
+    /// Whether Apple events are allowed.
+    #[serde(default)]
+    pub allow_apple_events: bool,
+    /// Mach service names the sandbox may look up.
+    #[serde(default)]
+    pub allow_mach_lookup: Vec<String>,
+}
+
+/// The Windows block of a config file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowsConfig {
+    /// The tier to use. Consulted under `auto` and `standard`; never overrides
+    /// an explicit `psec`.
+    #[serde(default)]
+    pub tier: WindowsTier,
+    /// The proxy port range the setup installed the fence for.
+    #[serde(default = "default_proxy_range")]
+    pub proxy_port_range: [u16; 2],
+}
+
+impl Default for WindowsConfig {
+    fn default() -> Self {
+        Self {
+            tier: WindowsTier::default(),
+            proxy_port_range: default_proxy_range(),
+        }
+    }
+}
+
+impl WindowsConfig {
+    /// The proxy port range as a pair.
+    #[must_use]
+    pub fn proxy_range(&self) -> (u16, u16) {
+        (self.proxy_port_range[0], self.proxy_port_range[1])
+    }
+}
+
+/// The Windows tier a config asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowsTier {
+    /// Let availability decide.
+    #[default]
+    Auto,
+    /// The provisioned account with the WFP fence.
+    Elevated,
+    /// The provisioned account without a fence.
+    Restricted,
+}
+
 /// One named profile.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -206,6 +376,22 @@ pub struct ProfileConfig {
     /// The network block this profile provides, if any.
     #[serde(default)]
     pub network: Option<NetworkConfig>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+fn default_workdir() -> PathBuf {
+    PathBuf::from(".")
+}
+
+const fn default_timeout() -> u64 {
+    300
+}
+
+const fn default_proxy_range() -> [u16; 2] {
+    [60080, 60089]
 }
 
 impl<'de> Deserialize<'de> for PathEntry {
@@ -309,7 +495,7 @@ impl<'de> Deserialize<'de> for IpCidr {
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendName, CONFIG_VERSION, Config};
+    use super::{BackendName, CONFIG_VERSION, Config, ViolationAction, WindowsTier};
     use crate::backend::Selection;
     use crate::policy::PathEntry;
     use std::path::PathBuf;
@@ -446,6 +632,41 @@ mod tests {
     fn a_path_object_rejects_unknown_keys() {
         let json = r#"{"version": 1, "filesystem": { "deny_read": [{ "path": "/x", "literal": true, "x": 1 }] }}"#;
         assert!(serde_json::from_str::<Config>(json).is_err());
+    }
+
+    #[test]
+    fn the_optional_blocks_parse() {
+        let config = parse(
+            r#"{
+                "version": 1,
+                "environment": { "inherit": false, "set": { "A": "1" }, "unset": ["B"] },
+                "process": { "workdir": "/tmp", "timeout_seconds": 5 },
+                "violations": { "on": "error" },
+                "linux": { "landlock": false },
+                "macos": { "allow_apple_events": true },
+                "windows": { "tier": "restricted", "proxy_port_range": [60080, 60089] }
+            }"#,
+        );
+        assert!(!config.environment.inherit);
+        assert_eq!(config.environment.set.get("A"), Some(&"1".to_owned()));
+        assert_eq!(config.environment.unset, vec!["B".to_owned()]);
+        assert_eq!(config.process.workdir, PathBuf::from("/tmp"));
+        assert_eq!(config.process.timeout_seconds, 5);
+        assert_eq!(config.violations.on, ViolationAction::Error);
+        assert!(!config.linux.landlock);
+        assert!(config.macos.allow_apple_events);
+        assert_eq!(config.windows.tier, WindowsTier::Restricted);
+        assert_eq!(config.windows.proxy_range(), (60080, 60089));
+    }
+
+    #[test]
+    fn an_empty_config_fills_in_the_defaults() {
+        let config = parse(r#"{"version": 1}"#);
+        assert!(config.environment.inherit);
+        assert_eq!(config.process.timeout_seconds, 300);
+        assert_eq!(config.violations.on, ViolationAction::Warn);
+        assert!(config.linux.landlock);
+        assert_eq!(config.windows.tier, WindowsTier::Auto);
     }
 
     #[test]
