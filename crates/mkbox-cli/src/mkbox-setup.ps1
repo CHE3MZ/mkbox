@@ -71,11 +71,41 @@ function Uninstall-Sandbox {
     Write-Host "mkbox: sandbox account '$SandboxUser' removed."
 }
 
+function Revoke-RunnerAccess {
+    param([string]$Exe)
+    if (-not $Exe) { return }
+    icacls $Exe /remove:g $SandboxUser 2>$null | Out-Null
+    $dir = Split-Path $Exe -Parent
+    while ($dir) {
+        icacls $dir /remove:g $SandboxUser 2>$null | Out-Null
+        $parent = Split-Path $dir -Parent
+        if (-not $parent -or $parent -eq $dir) { break }
+        $dir = $parent
+    }
+}
+
+# The restricted tier starts the runner binary as the sandbox account, which is a
+# different user and cannot read the caller's install path by default. Grant the
+# account read and execute on the binary and traverse on each ancestor.
+function Grant-RunnerAccess {
+    param([string]$Exe)
+    if (-not $Exe) { return }
+    icacls $Exe /grant "${SandboxUser}:(RX)" | Out-Null
+    $dir = Split-Path $Exe -Parent
+    while ($dir) {
+        icacls $dir /grant "${SandboxUser}:(X)" | Out-Null
+        $parent = Split-Path $dir -Parent
+        if (-not $parent -or $parent -eq $dir) { break }
+        $dir = $parent
+    }
+}
+
 Assert-Administrator
 
 switch ($Action) {
     'install' {
         Install-Sandbox
+        Grant-RunnerAccess $MkboxExe
         if ($MkboxExe) {
             & $MkboxExe --fence install
             if ($LASTEXITCODE -ne 0) { throw "mkbox: egress fence install failed ($LASTEXITCODE)." }
@@ -86,6 +116,7 @@ switch ($Action) {
             & $MkboxExe --fence uninstall
             if ($LASTEXITCODE -ne 0) { throw "mkbox: egress fence uninstall failed ($LASTEXITCODE)." }
         }
+        Revoke-RunnerAccess $MkboxExe
         Uninstall-Sandbox
     }
 }
