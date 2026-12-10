@@ -742,8 +742,15 @@ mod tests {
         let mut process = spawn_pty_process(&prepared, std::path::Path::new("/"), resolution)
             .expect("spawn under a pty");
         let mut reader = process.take_reader().expect("pty reader");
-        let mut text = String::new();
-        reader.read_to_string(&mut text).expect("read the pty");
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => buffer.extend_from_slice(&chunk[..count]),
+            }
+        }
+        let text = String::from_utf8_lossy(&buffer);
         let status = process.wait().expect("wait");
         assert!(text.contains("pty-ok"), "captured: {text:?}");
         assert_eq!(status.code(), Some(3));
