@@ -24,6 +24,12 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 pub struct Sid(Vec<u8>);
 
 impl Sid {
+    /// Build a SID from its binary form.
+    #[must_use]
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
     /// Resolve a local account name to its SID.
     ///
     /// # Errors

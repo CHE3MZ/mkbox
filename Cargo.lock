@@ -341,6 +341,7 @@ name = "mkbox-windows"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "mkbox-core",
  "windows-sys 0.61.2",
 ]
 

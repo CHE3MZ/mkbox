@@ -9,6 +9,7 @@ description = "Windows backend for mkbox: restricted token, elevated account, an
 
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
+mkbox-core.workspace = true
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

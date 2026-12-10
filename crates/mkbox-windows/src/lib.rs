@@ -11,6 +11,8 @@ mod credentials;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+pub mod fs;
+#[cfg(windows)]
 mod spawn;
 #[cfg(windows)]
 mod token;
