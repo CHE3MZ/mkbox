@@ -15,6 +15,8 @@ pub mod fs;
 #[cfg(windows)]
 mod probe;
 #[cfg(windows)]
+pub mod psec;
+#[cfg(windows)]
 mod spawn;
 #[cfg(windows)]
 mod token;
