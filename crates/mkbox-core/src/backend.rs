@@ -166,7 +166,7 @@ impl Tier {
                 fs_read_deny: true,
                 fs_write_deny: true,
                 network: NetworkEnforcement::ProxyOnly,
-                needs_provisioning: false,
+                needs_provisioning: true,
             },
         }
     }

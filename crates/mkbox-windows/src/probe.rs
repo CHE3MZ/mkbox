@@ -14,12 +14,14 @@ use crate::credentials;
 pub fn availability() -> Availability {
     Availability {
         psec: false,
-        elevated_provisioned: provisioned(),
+        elevated_provisioned: elevated(),
     }
 }
 
-fn provisioned() -> bool {
-    credentials::read().is_ok_and(|credentials| Sid::from_account(&credentials.user).is_ok())
+fn elevated() -> bool {
+    let account =
+        credentials::read().is_ok_and(|credentials| Sid::from_account(&credentials.user).is_ok());
+    account && crate::wfp::is_installed().unwrap_or(false)
 }
 
 #[cfg(test)]

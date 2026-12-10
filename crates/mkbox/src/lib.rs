@@ -18,4 +18,4 @@ pub use mkbox_core::{
 };
 pub use run::{SandboxedProcess, availability, spawn};
 #[cfg(windows)]
-pub use run::{install_fence, uninstall_fence};
+pub use run::{install_fence, run_restricted, uninstall_fence};

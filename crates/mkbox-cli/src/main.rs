@@ -110,6 +110,10 @@ struct Cli {
     #[arg(long, value_enum, hide = true)]
     fence: Option<SetupAction>,
 
+    /// Internal: run the restricted runner stage.
+    #[arg(long, hide = true)]
+    runner: bool,
+
     /// The command to run.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     command: Vec<String>,
@@ -182,6 +186,9 @@ enum CliError {
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
+    if cli.runner {
+        return runner(cli);
+    }
     match selected_action(cli)? {
         Some(Action::Health) => health(cli),
         Some(Action::Setup(action)) => setup(action),
@@ -285,6 +292,35 @@ fn fence(action: SetupAction) -> Result<(), CliError> {
 fn fence(_action: SetupAction) -> Result<(), CliError> {
     println!("nothing to set up on this platform");
     Ok(())
+}
+
+#[cfg(windows)]
+fn runner(cli: &Cli) -> Result<(), CliError> {
+    let (program, args) = cli
+        .command
+        .split_first()
+        .ok_or_else(|| CliError::Usage("the runner needs a command".to_owned()))?;
+    let cwd = std::env::current_dir().map_err(|source| CliError::Wait { source })?;
+    let code = match mkbox::run_restricted(program, args, &cwd) {
+        Ok(code) => code,
+        Err(error) => {
+            if let Some(path) = std::env::var_os("MKBOX_RUNNER_LOG") {
+                let _ = std::fs::write(path, format!("{error}\n"));
+            }
+            return Err(CliError::Setup(format!(
+                "the restricted runner failed: {error}"
+            )));
+        }
+    };
+    std::process::exit(code.cast_signed());
+}
+
+#[cfg(not(windows))]
+#[allow(clippy::unnecessary_wraps)]
+fn runner(_cli: &Cli) -> Result<(), CliError> {
+    Err(CliError::Usage(
+        "the runner mode is windows only".to_owned(),
+    ))
 }
 
 #[cfg(windows)]

@@ -130,6 +130,17 @@ pub fn uninstall_fence() -> io::Result<usize> {
     mkbox_windows::wfp::uninstall()
 }
 
+/// Run the restricted runner stage: start `program` under a write-restricted
+/// token of the current user.
+///
+/// # Errors
+///
+/// Returns the IO error when the token or the process cannot be created.
+#[cfg(windows)]
+pub fn run_restricted(program: &str, args: &[String], cwd: &std::path::Path) -> io::Result<u32> {
+    mkbox_windows::run_restricted_child(program, args, cwd)
+}
+
 /// Spawn `command` under `policy`.
 ///
 /// `selection` picks the backend, `platform` is the OS to target, and
@@ -165,7 +176,10 @@ pub fn spawn(
 
     #[cfg(windows)]
     {
-        if resolution.tier == Tier::WindowsElevated {
+        if matches!(
+            resolution.tier,
+            Tier::WindowsElevated | Tier::WindowsRestricted
+        ) {
             return spawn_windows(policy, command, resolution);
         }
     }
@@ -320,14 +334,20 @@ fn spawn_windows(
             env.push((key.to_owned(), url.clone()));
         }
     }
-    let process = mkbox_windows::spawn(
-        &resolved.filesystem,
-        &command.program,
-        &command.args,
-        &env,
-        &command.cwd,
-    )
-    .map_err(|error| SandboxError::Spawn(format!("could not run {}: {error}", command.program)))?;
+    let (program, args) = if resolution.tier == Tier::WindowsRestricted {
+        let runner = std::env::current_exe().map_err(|error| {
+            SandboxError::Spawn(format!("could not find the restricted runner: {error}"))
+        })?;
+        let mut args = vec!["--runner".to_owned(), command.program.clone()];
+        args.extend(command.args.iter().cloned());
+        (runner.to_string_lossy().into_owned(), args)
+    } else {
+        (command.program.clone(), command.args.clone())
+    };
+    let process = mkbox_windows::spawn(&resolved.filesystem, &program, &args, &env, &command.cwd)
+        .map_err(|error| {
+        SandboxError::Spawn(format!("could not run {}: {error}", command.program))
+    })?;
     Ok(SandboxedProcess {
         resolution,
         inner: Inner::Windows(process),

@@ -295,6 +295,8 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "mkbox",
+ "mkbox-core",
+ "mkbox-windows",
  "serde-saphyr",
  "serde_json",
  "tempfile",

@@ -15,15 +15,16 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithLogonW, GetExitCodeProcess,
-    GetProcessId, INFINITE, LOGON_WITH_PROFILE, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
-    WaitForSingleObject,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessWithLogonW,
+    GetExitCodeProcess, GetProcessId, INFINITE, LOGON_WITH_PROFILE, PROCESS_INFORMATION,
+    ResumeThread, STARTUPINFOW, WaitForSingleObject,
 };
 
 use crate::acl::Sid;
 use crate::credentials::{self, SandboxCredentials};
 use crate::desktop::PrivateDesktop;
 use crate::fs;
+use crate::token::RestrictedToken;
 
 /// A process started as the sandbox account.
 ///
@@ -103,6 +104,7 @@ pub fn spawn(
     let credentials = credentials::read()?;
     let sid = Sid::from_account(&credentials.user)?;
     fs::apply(filesystem, &sid)?;
+    grant_working_directory(cwd, &sid);
     crate::desktop::grant_on_window_station(&sid)?;
     let mut desktop = PrivateDesktop::create()?;
     let (process, job) = launch(program, args, cwd, env, &credentials, &mut desktop)?;
@@ -126,6 +128,71 @@ pub fn run_as_sandbox(
 ) -> io::Result<u32> {
     let mut process = spawn(filesystem, program, args, &[], cwd)?;
     Ok(process.wait()?.code().unwrap_or(1).cast_unsigned())
+}
+
+/// Run `program` under a write-restricted token of the current user.
+///
+/// This is the runner stage for the restricted tier. The process calling it is
+/// already the sandbox account, so the restricted token derives from that
+/// account's own token and needs no privilege to launch the target. The target
+/// inherits this process's desktop.
+///
+/// # Errors
+///
+/// Returns the last operating system error when the token, job, or process
+/// cannot be created.
+pub fn run_restricted_child(program: &str, args: &[String], cwd: &Path) -> io::Result<u32> {
+    let token = RestrictedToken::create()?;
+    let job = create_job()?;
+
+    let command_line = build_command_line(program, args);
+    let mut command: Vec<u16> = command_line
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let directory: Vec<u16> = cwd
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let environment = environment_block(&[]);
+
+    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    startup.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(u32::MAX);
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+
+    let created = unsafe {
+        CreateProcessAsUserW(
+            token.handle(),
+            ptr::null(),
+            command.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+            environment.as_ptr().cast(),
+            directory.as_ptr(),
+            &raw const startup,
+            &raw mut info,
+        )
+    };
+    if created == 0 {
+        let error = io::Error::last_os_error();
+        unsafe { CloseHandle(job) };
+        return Err(error);
+    }
+
+    let mut exit_code = 0u32;
+    unsafe {
+        AssignProcessToJobObject(job, info.hProcess);
+        ResumeThread(info.hThread);
+        WaitForSingleObject(info.hProcess, INFINITE);
+        GetExitCodeProcess(info.hProcess, &raw mut exit_code);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+        CloseHandle(job);
+    }
+    Ok(exit_code)
 }
 
 fn launch(
@@ -192,6 +259,24 @@ fn launch(
         CloseHandle(info.hThread);
     }
     Ok((info.hProcess, job))
+}
+
+/// Read and execute rights for the working directory.
+const READ_EXECUTE: u32 = 0x0012_00A0 | 0x0012_0089;
+/// Traverse and read-attributes rights for the ancestors on the way to it.
+const TRAVERSE: u32 = 0x0000_00A0;
+
+/// Let the account reach and use the working directory.
+///
+/// The account is a different user, so by default it cannot even traverse the
+/// caller's profile on the way to the working directory, and
+/// `CreateProcessWithLogonW` rejects the launch when it cannot use the current
+/// directory.
+fn grant_working_directory(cwd: &Path, sid: &Sid) {
+    let _ = crate::acl::grant(cwd, sid, READ_EXECUTE);
+    for ancestor in cwd.ancestors().skip(1) {
+        let _ = crate::acl::grant_exact(ancestor, sid, TRAVERSE);
+    }
 }
 
 fn create_job() -> io::Result<HANDLE> {

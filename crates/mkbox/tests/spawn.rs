@@ -13,13 +13,17 @@ fn a_tier_without_a_backend_reports_unavailable() {
         args: Vec::new(),
         cwd: PathBuf::from("/"),
     };
+    let availability = Availability {
+        psec: true,
+        elevated_provisioned: false,
+    };
     let error = spawn(
         &SandboxPolicy::default(),
         &command,
-        BackendSelection::Auto,
+        BackendSelection::Psec,
         Platform::Windows,
-        Availability::default(),
+        availability,
     )
-    .expect_err("the windows backend is not implemented");
+    .expect_err("the psec backend is not implemented");
     assert!(matches!(error, SandboxError::BackendUnavailable { .. }));
 }

@@ -5,11 +5,14 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, IsTokenRestricted, LUA_TOKEN,
-    SID_AND_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_QUERY, WRITE_RESTRICTED,
-    WinBuiltinAdministratorsSid, WinRestrictedCodeSid, WinWorldSid,
+    CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
+    IsTokenRestricted, LUA_TOKEN, SID_AND_ATTRIBUTES, SecurityImpersonation, TOKEN_ALL_ACCESS,
+    TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, WRITE_RESTRICTED, WinBuiltinAdministratorsSid,
+    WinRestrictedCodeSid, WinWorldSid,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+use crate::acl::Sid;
 
 /// The largest a `SID` can be.
 const MAX_SID_SIZE: usize = 68;
@@ -17,8 +20,10 @@ const MAX_SID_SIZE: usize = 68;
 /// A restricted version of the current process token.
 ///
 /// The token disables the administrators group and every privilege, is a LUA
-/// token, and is write restricted with `Everyone` and `RESTRICTED` as its
-/// restricting groups. It is dropped by closing the handle.
+/// token, and is write restricted with `Everyone`, `RESTRICTED`, and the
+/// current user as its restricting groups. The current user is in the list so
+/// write access granted to that account's SID is honoured. It is dropped by
+/// closing the handle.
 #[derive(Debug)]
 pub struct RestrictedToken {
     handle: HANDLE,
@@ -35,6 +40,7 @@ impl RestrictedToken {
         let mut administrators = well_known_sid(WinBuiltinAdministratorsSid)?;
         let mut everyone = well_known_sid(WinWorldSid)?;
         let mut restricted = well_known_sid(WinRestrictedCodeSid)?;
+        let user = Sid::current_user()?;
 
         let disable = [SID_AND_ATTRIBUTES {
             Sid: administrators.as_mut_ptr().cast(),
@@ -47,6 +53,10 @@ impl RestrictedToken {
             },
             SID_AND_ATTRIBUTES {
                 Sid: restricted.as_mut_ptr().cast(),
+                Attributes: 0,
+            },
+            SID_AND_ATTRIBUTES {
+                Sid: user.as_ptr(),
                 Attributes: 0,
             },
         ];
@@ -62,7 +72,7 @@ impl RestrictedToken {
                 return Err(io::Error::last_os_error());
             }
 
-            let mut handle: HANDLE = ptr::null_mut();
+            let mut restricted: HANDLE = ptr::null_mut();
             let result = CreateRestrictedToken(
                 process_token,
                 DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED,
@@ -70,13 +80,29 @@ impl RestrictedToken {
                 disable.as_ptr(),
                 0,
                 ptr::null(),
-                2,
+                u32::try_from(restrict.len()).unwrap_or(u32::MAX),
                 restrict.as_ptr(),
+                &raw mut restricted,
+            );
+            if result == 0 {
+                let error = io::Error::last_os_error();
+                CloseHandle(process_token);
+                return Err(error);
+            }
+
+            let mut handle: HANDLE = ptr::null_mut();
+            let duplicated = DuplicateTokenEx(
+                restricted,
+                TOKEN_ALL_ACCESS,
+                ptr::null(),
+                SecurityImpersonation,
+                TokenPrimary,
                 &raw mut handle,
             );
             let error = io::Error::last_os_error();
+            CloseHandle(restricted);
             CloseHandle(process_token);
-            if result == 0 {
+            if duplicated == 0 {
                 return Err(error);
             }
             Ok(Self { handle })

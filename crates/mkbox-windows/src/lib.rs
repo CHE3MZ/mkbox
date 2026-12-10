@@ -30,6 +30,6 @@ pub use desktop::PrivateDesktop;
 #[cfg(windows)]
 pub use probe::availability;
 #[cfg(windows)]
-pub use spawn::{SandboxProcess, run_as_sandbox, spawn};
+pub use spawn::{SandboxProcess, run_as_sandbox, run_restricted_child, spawn};
 #[cfg(windows)]
 pub use token::RestrictedToken;

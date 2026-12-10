@@ -118,7 +118,7 @@ impl Sid {
         }
     }
 
-    fn as_ptr(&self) -> PSID {
+    pub(crate) fn as_ptr(&self) -> PSID {
         self.0.as_ptr().cast_mut().cast()
     }
 
@@ -235,7 +235,23 @@ pub fn grant_user_object(object: HANDLE, sid: &Sid, rights: u32) -> io::Result<(
 /// Returns the operating system error when the access list cannot be read or
 /// written.
 pub fn grant(path: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
-    set_entry(path, sid, GRANT_ACCESS, rights)
+    set_entry(
+        path,
+        sid,
+        GRANT_ACCESS,
+        rights,
+        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+    )
+}
+
+/// Grant `sid` access on `path` without passing it to children.
+///
+/// # Errors
+///
+/// Returns the operating system error when the access list cannot be read or
+/// written.
+pub fn grant_exact(path: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
+    set_entry(path, sid, GRANT_ACCESS, rights, 0)
 }
 
 /// Deny `sid` inheriting access on `path`.
@@ -245,7 +261,13 @@ pub fn grant(path: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
 /// Returns the operating system error when the access list cannot be read or
 /// written.
 pub fn deny(path: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
-    set_entry(path, sid, DENY_ACCESS, rights)
+    set_entry(
+        path,
+        sid,
+        DENY_ACCESS,
+        rights,
+        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+    )
 }
 
 /// Remove every access entry for `sid` on `path`.
@@ -255,7 +277,7 @@ pub fn deny(path: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
 /// Returns the operating system error when the access list cannot be read or
 /// written.
 pub fn remove(path: &Path, sid: &Sid) -> io::Result<()> {
-    set_entry(path, sid, REVOKE_ACCESS, 0)
+    set_entry(path, sid, REVOKE_ACCESS, 0, 0)
 }
 
 /// Whether `path` already has an access entry for `sid`.
@@ -287,7 +309,7 @@ pub fn contains(path: &Path, sid: &Sid) -> io::Result<bool> {
     Ok(found)
 }
 
-fn set_entry(path: &Path, sid: &Sid, mode: i32, rights: u32) -> io::Result<()> {
+fn set_entry(path: &Path, sid: &Sid, mode: i32, rights: u32, inheritance: u32) -> io::Result<()> {
     let wide = wide_path(path);
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -310,7 +332,7 @@ fn set_entry(path: &Path, sid: &Sid, mode: i32, rights: u32) -> io::Result<()> {
     let entry = EXPLICIT_ACCESS_W {
         grfAccessPermissions: rights,
         grfAccessMode: mode,
-        grfInheritance: OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+        grfInheritance: inheritance,
         Trustee: TRUSTEE_W {
             pMultipleTrustee: ptr::null_mut(),
             MultipleTrusteeOperation: 0,
