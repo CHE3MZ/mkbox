@@ -340,7 +340,7 @@ fn spawn_windows(
             })?,
         )
     };
-    let mut env = Vec::new();
+    let mut env = command.env.clone();
     if let Some(port) = proxy_port {
         let url = format!("http://127.0.0.1:{port}");
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
@@ -357,10 +357,16 @@ fn spawn_windows(
     } else {
         (command.program.clone(), command.args.clone())
     };
-    let process = mkbox_windows::spawn(&resolved.filesystem, &program, &args, &env, &command.cwd)
-        .map_err(|error| {
-        SandboxError::Spawn(format!("could not run {}: {error}", command.program))
-    })?;
+    let process = mkbox_windows::spawn(
+        &resolved.filesystem,
+        &program,
+        &args,
+        &env,
+        &command.env_remove,
+        command.clear_env,
+        &command.cwd,
+    )
+    .map_err(|error| SandboxError::Spawn(format!("could not run {}: {error}", command.program)))?;
     Ok(SandboxedProcess {
         resolution,
         inner: Inner::Windows(process),
@@ -373,17 +379,21 @@ fn spawn_prepared(
     cwd: &std::path::Path,
     resolution: Resolution,
 ) -> Result<SandboxedProcess> {
-    let child = std::process::Command::new(&prepared.program)
-        .args(&prepared.args)
-        .envs(prepared.env.iter().map(|(key, value)| (key, value)))
-        .current_dir(cwd)
-        .spawn()
-        .map_err(|error| {
-            SandboxError::Spawn(format!(
-                "could not run {}: {error}",
-                prepared.program.display()
-            ))
-        })?;
+    let mut command = std::process::Command::new(&prepared.program);
+    command.args(&prepared.args).current_dir(cwd);
+    if prepared.clear_env {
+        command.env_clear();
+    }
+    for name in &prepared.env_remove {
+        command.env_remove(name);
+    }
+    command.envs(prepared.env.iter().map(|(key, value)| (key, value)));
+    let child = command.spawn().map_err(|error| {
+        SandboxError::Spawn(format!(
+            "could not run {}: {error}",
+            prepared.program.display()
+        ))
+    })?;
     Ok(SandboxedProcess {
         resolution,
         inner: Inner::Child(child),

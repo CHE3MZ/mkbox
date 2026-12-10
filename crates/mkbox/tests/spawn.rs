@@ -12,6 +12,9 @@ fn a_tier_without_a_backend_reports_unavailable() {
         program: "true".to_owned(),
         args: Vec::new(),
         cwd: PathBuf::from("/"),
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        clear_env: false,
     };
     let availability = Availability {
         psec: true,

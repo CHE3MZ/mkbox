@@ -114,11 +114,14 @@ impl Drop for SandboxProcess {
 /// Returns [`io::ErrorKind::NotFound`] when the sandbox account has not been
 /// provisioned, and the last operating system error when the account SID, an
 /// access change, the desktop, the job, or the process cannot be created.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn(
     filesystem: &FilesystemPolicy,
     program: &str,
     args: &[String],
     env: &[(String, String)],
+    env_remove: &[String],
+    clear_env: bool,
     cwd: &Path,
 ) -> io::Result<SandboxProcess> {
     let credentials = credentials::read()?;
@@ -127,7 +130,16 @@ pub fn spawn(
     grant_working_directory(cwd, &sid);
     crate::desktop::grant_on_window_station(&sid)?;
     let mut desktop = PrivateDesktop::create()?;
-    let (process, job) = launch(program, args, cwd, env, &credentials, &mut desktop)?;
+    let (process, job) = launch(
+        program,
+        args,
+        cwd,
+        env,
+        env_remove,
+        clear_env,
+        &credentials,
+        &mut desktop,
+    )?;
     Ok(SandboxProcess {
         process,
         job,
@@ -146,7 +158,7 @@ pub fn run_as_sandbox(
     args: &[String],
     cwd: &Path,
 ) -> io::Result<u32> {
-    let mut process = spawn(filesystem, program, args, &[], cwd)?;
+    let mut process = spawn(filesystem, program, args, &[], &[], false, cwd)?;
     Ok(process.wait()?.code().unwrap_or(1).cast_unsigned())
 }
 
@@ -175,7 +187,7 @@ pub fn run_restricted_child(program: &str, args: &[String], cwd: &Path) -> io::R
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    let environment = environment_block(&[]);
+    let environment = environment_block(&[], &[], false);
 
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(u32::MAX);
@@ -215,11 +227,14 @@ pub fn run_restricted_child(program: &str, args: &[String], cwd: &Path) -> io::R
     Ok(exit_code)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch(
     program: &str,
     args: &[String],
     cwd: &Path,
     env: &[(String, String)],
+    env_remove: &[String],
+    clear_env: bool,
     credentials: &SandboxCredentials,
     desktop: &mut PrivateDesktop,
 ) -> io::Result<(HANDLE, HANDLE)> {
@@ -243,7 +258,7 @@ fn launch(
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let environment = environment_block(env);
+    let environment = environment_block(env, env_remove, clear_env);
 
     let job = create_job()?;
 
@@ -324,15 +339,24 @@ fn create_job() -> io::Result<HANDLE> {
     Ok(job)
 }
 
-fn environment_block(overrides: &[(String, String)]) -> Vec<u16> {
-    let mut entries: Vec<(String, String)> = std::env::vars_os()
-        .map(|(key, value)| {
-            (
-                key.to_string_lossy().into_owned(),
-                value.to_string_lossy().into_owned(),
-            )
-        })
-        .collect();
+fn environment_block(overrides: &[(String, String)], remove: &[String], clear: bool) -> Vec<u16> {
+    let mut entries: Vec<(String, String)> = if clear {
+        Vec::new()
+    } else {
+        std::env::vars_os()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+            .collect()
+    };
+    entries.retain(|(name, _)| {
+        !remove
+            .iter()
+            .any(|removed| removed.eq_ignore_ascii_case(name))
+    });
     for (key, value) in overrides {
         if let Some(existing) = entries
             .iter_mut()
@@ -385,8 +409,11 @@ mod tests {
 
     #[test]
     fn an_environment_block_overrides_and_terminates() {
-        let block =
-            environment_block(&[("HTTP_PROXY".to_owned(), "http://127.0.0.1:1".to_owned())]);
+        let block = environment_block(
+            &[("HTTP_PROXY".to_owned(), "http://127.0.0.1:1".to_owned())],
+            &[],
+            false,
+        );
         assert_eq!(block.last(), Some(&0));
         assert_eq!(block.get(block.len() - 2), Some(&0));
         let text = String::from_utf16_lossy(&block);

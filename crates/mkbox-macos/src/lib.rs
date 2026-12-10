@@ -35,10 +35,14 @@ pub fn prepare(
         command.program.clone(),
     ];
     args.extend(command.args.iter().cloned());
+    let mut env = proxy_port.map(proxy_env).unwrap_or_default();
+    env.extend(command.env.iter().cloned());
     Ok(PreparedCommand {
         program: PathBuf::from(SEATBELT_EXECUTABLE),
         args,
-        env: proxy_port.map(proxy_env).unwrap_or_default(),
+        env,
+        env_remove: command.env_remove.clone(),
+        clear_env: command.clear_env,
     })
 }
 
@@ -152,6 +156,9 @@ mod tests {
             program: "echo".to_owned(),
             args: vec!["hi".to_owned()],
             cwd: PathBuf::from("/work"),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            clear_env: false,
         }
     }
 

@@ -76,6 +76,7 @@ pub fn prepare(
     if let Some(proxy) = &options.proxy {
         push_proxy(&mut args, proxy);
     }
+    push_environment(&mut args, command);
     push_command(
         &mut args,
         command,
@@ -88,7 +89,22 @@ pub fn prepare(
         program: options.bwrap.clone(),
         args,
         env: Vec::new(),
+        env_remove: Vec::new(),
+        clear_env: false,
     })
+}
+
+fn push_environment(args: &mut Vec<String>, command: &Command) {
+    if command.clear_env {
+        args.push("--clearenv".to_owned());
+    }
+    for name in &command.env_remove {
+        push2(args, "--unsetenv", name);
+    }
+    for (name, value) in &command.env {
+        push2(args, "--setenv", name);
+        args.push(value.clone());
+    }
 }
 
 fn push_isolation(args: &mut Vec<String>) {
@@ -281,6 +297,9 @@ mod tests {
             program: "echo".to_owned(),
             args: vec!["hello".to_owned()],
             cwd: PathBuf::from("/work"),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            clear_env: false,
         }
     }
 
@@ -538,5 +557,22 @@ mod tests {
                 .args
                 .ends_with(&["echo".to_owned(), "hello".to_owned()])
         );
+    }
+
+    #[test]
+    fn environment_entries_become_bwrap_arguments() {
+        let mut command = command();
+        command.clear_env = true;
+        command.env_remove = vec!["SECRET".to_owned()];
+        command.env = vec![("HOME".to_owned(), "/work".to_owned())];
+        let prepared = prepare(
+            &SandboxPolicy::default(),
+            &command,
+            &BwrapOptions::default(),
+        )
+        .expect("prepare should succeed");
+        assert!(has_sequence(&prepared.args, &["--clearenv"]));
+        assert!(has_sequence(&prepared.args, &["--unsetenv", "SECRET"]));
+        assert!(has_sequence(&prepared.args, &["--setenv", "HOME", "/work"]));
     }
 }

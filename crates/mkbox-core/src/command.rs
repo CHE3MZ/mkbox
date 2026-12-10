@@ -11,6 +11,27 @@ pub struct Command {
     pub args: Vec<String>,
     /// The directory the process starts in.
     pub cwd: PathBuf,
+    /// Environment variables to set.
+    pub env: Vec<(String, String)>,
+    /// Inherited environment variables to remove.
+    pub env_remove: Vec<String>,
+    /// Whether the process starts from an empty environment.
+    pub clear_env: bool,
+}
+
+impl Command {
+    /// A command for `program` with no environment changes.
+    #[must_use]
+    pub fn new(program: impl Into<String>) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+            cwd: PathBuf::new(),
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            clear_env: false,
+        }
+    }
 }
 
 /// A command prepared for a specific backend.
@@ -22,4 +43,8 @@ pub struct PreparedCommand {
     pub args: Vec<String>,
     /// Environment variables to set on the launcher.
     pub env: Vec<(String, String)>,
+    /// Inherited environment variables to remove.
+    pub env_remove: Vec<String>,
+    /// Whether the launcher starts from an empty environment.
+    pub clear_env: bool,
 }

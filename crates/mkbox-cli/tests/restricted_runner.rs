@@ -26,7 +26,7 @@ fn the_runner_runs_the_target_as_the_sandbox_account() {
         "MKBOX_RUNNER_LOG".to_owned(),
         log.to_string_lossy().into_owned(),
     )];
-    match mkbox_windows::spawn(&filesystem, &program, &args, &env, &system32()) {
+    match mkbox_windows::spawn(&filesystem, &program, &args, &env, &[], false, &system32()) {
         Ok(mut process) => {
             let status = process.wait().expect("wait for the runner");
             let message = std::fs::read_to_string(&log).unwrap_or_default();

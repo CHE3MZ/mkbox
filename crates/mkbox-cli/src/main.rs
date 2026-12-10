@@ -405,6 +405,14 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
         program: program.clone(),
         args: args.to_vec(),
         cwd: absolute_dir(Some(&directory)),
+        env: config
+            .environment
+            .set
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+        env_remove: config.environment.unset.clone(),
+        clear_env: !config.environment.inherit,
     };
 
     let timeout = cli.timeout.unwrap_or(config.process.timeout_seconds);
