@@ -2,10 +2,11 @@
 
 use std::io;
 use std::process::{Child, ExitStatus};
+use std::sync::{Arc, Mutex};
 
 use mkbox_core::{
     Availability, BackendOptions, BackendSelection, Command, Platform, Resolution, Result,
-    SandboxError, SandboxPolicy, Tier, resolve,
+    SandboxError, SandboxPolicy, Tier, Violation, resolve,
 };
 
 /// A spawned sandboxed process.
@@ -13,6 +14,7 @@ use mkbox_core::{
 pub struct SandboxedProcess {
     resolution: Resolution,
     inner: Inner,
+    violations: Arc<Mutex<Vec<Violation>>>,
     #[cfg(target_os = "linux")]
     bridge: Option<NetworkBridge>,
 }
@@ -39,6 +41,15 @@ impl SandboxedProcess {
     #[must_use]
     pub fn tier(&self) -> Tier {
         self.resolution.tier
+    }
+
+    /// The network destinations this sandbox refused.
+    #[must_use]
+    pub fn violations(&self) -> Vec<Violation> {
+        self.violations
+            .lock()
+            .map(|list| list.clone())
+            .unwrap_or_default()
     }
 
     /// The process id.
@@ -232,6 +243,28 @@ pub fn spawn(
     })
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn violation_sink(store: &Arc<Mutex<Vec<Violation>>>) -> mkbox_net::ViolationSink {
+    let store = Arc::clone(store);
+    Arc::new(move |host: &str, port: u16, reason| {
+        if let Ok(mut list) = store.lock() {
+            list.push(Violation {
+                host: host.to_owned(),
+                port,
+                reason: reason_label(reason).to_owned(),
+            });
+        }
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn reason_label(reason: mkbox_net::DenyReason) -> &'static str {
+    match reason {
+        mkbox_net::DenyReason::Denied => "denied",
+        mkbox_net::DenyReason::NotAllowed => "not-allowed",
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn spawn_linux(
     policy: &SandboxPolicy,
@@ -242,10 +275,13 @@ fn spawn_linux(
     let context = mkbox_core::ResolveContext::new(command.cwd.clone());
     let resolved = mkbox_core::resolve_policy(policy, &context)?;
 
+    let violations = Arc::new(Mutex::new(Vec::new()));
     let bridge = if resolved.network.allowed_domains.is_empty() {
         None
     } else {
-        Some(start_bridge(&resolved.network).map_err(|error| {
+        let policy = mkbox_net::ProxyPolicy::new(resolved.network.clone())
+            .with_violations(violation_sink(&violations));
+        Some(start_bridge(policy).map_err(|error| {
             SandboxError::Spawn(format!("could not start the network bridge: {error}"))
         })?)
     };
@@ -266,6 +302,7 @@ fn spawn_linux(
     let prepared = mkbox_linux::prepare(&resolved, command, &bwrap)?;
     let mut process = spawn_prepared(&prepared, &command.cwd, resolution)?;
     process.bridge = bridge;
+    process.violations = violations;
     Ok(process)
 }
 
@@ -289,7 +326,7 @@ impl Drop for NetworkBridge {
 }
 
 #[cfg(target_os = "linux")]
-fn start_bridge(network: &mkbox_core::NetworkPolicy) -> io::Result<NetworkBridge> {
+fn start_bridge(policy: mkbox_net::ProxyPolicy) -> io::Result<NetworkBridge> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
@@ -297,7 +334,7 @@ fn start_bridge(network: &mkbox_core::NetworkPolicy) -> io::Result<NetworkBridge
     std::fs::create_dir_all(&dir)?;
     let socket = dir.join("proxy.sock");
 
-    let host_port = mkbox_net::Proxy::spawn_loopback(mkbox_net::ProxyPolicy::new(network.clone()))?;
+    let host_port = mkbox_net::Proxy::spawn_loopback(policy)?;
 
     let socat = std::process::Command::new("socat")
         .arg(format!("UNIX-LISTEN:{},fork,reuseaddr", socket.display()))
@@ -337,18 +374,20 @@ fn spawn_macos(
 ) -> Result<SandboxedProcess> {
     let context = mkbox_core::ResolveContext::new(command.cwd.clone());
     let resolved = mkbox_core::resolve_policy(policy, &context)?;
+    let violations = Arc::new(Mutex::new(Vec::new()));
     let proxy_port = if resolved.network.allowed_domains.is_empty() {
         None
     } else {
-        Some(
-            mkbox_net::Proxy::spawn_loopback(mkbox_net::ProxyPolicy::new(resolved.network.clone()))
-                .map_err(|error| {
-                    SandboxError::Spawn(format!("could not start the network proxy: {error}"))
-                })?,
-        )
+        let policy = mkbox_net::ProxyPolicy::new(resolved.network.clone())
+            .with_violations(violation_sink(&violations));
+        Some(mkbox_net::Proxy::spawn_loopback(policy).map_err(|error| {
+            SandboxError::Spawn(format!("could not start the network proxy: {error}"))
+        })?)
     };
     let prepared = mkbox_macos::prepare(&resolved, command, proxy_port, &options.macos)?;
-    spawn_prepared(&prepared, &command.cwd, resolution)
+    let mut process = spawn_prepared(&prepared, &command.cwd, resolution)?;
+    process.violations = violations;
+    Ok(process)
 }
 
 #[cfg(windows)]
@@ -366,15 +405,14 @@ fn spawn_windows(
             "the proxy port range must be ordered and at most 64 wide: {port_range:?}"
         )));
     }
+    let violations = Arc::new(Mutex::new(Vec::new()));
     let proxy_port = if resolved.network.allowed_domains.is_empty() {
         None
     } else {
+        let policy = mkbox_net::ProxyPolicy::new(resolved.network.clone())
+            .with_violations(violation_sink(&violations));
         Some(
-            mkbox_net::Proxy::spawn_in_range(
-                mkbox_net::ProxyPolicy::new(resolved.network.clone()),
-                port_range,
-            )
-            .map_err(|error| {
+            mkbox_net::Proxy::spawn_in_range(policy, port_range).map_err(|error| {
                 SandboxError::Spawn(format!("could not start the network proxy: {error}"))
             })?,
         )
@@ -409,6 +447,7 @@ fn spawn_windows(
     Ok(SandboxedProcess {
         resolution,
         inner: Inner::Windows(process),
+        violations,
     })
 }
 
@@ -436,6 +475,7 @@ fn spawn_prepared(
     Ok(SandboxedProcess {
         resolution,
         inner: Inner::Child(child),
+        violations: Arc::new(Mutex::new(Vec::new())),
         #[cfg(target_os = "linux")]
         bridge: None,
     })

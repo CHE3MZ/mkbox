@@ -15,8 +15,8 @@ pub use mkbox_core::{
     LinuxConfig, LinuxOptions, MacosConfig, MacosOptions, NetworkConfig, NetworkEnforcement,
     NetworkPolicy, PathEntry, Platform, PolicyRequirements, PreparedCommand, ProcessConfig,
     ProfileConfig, Resolution, ResolveContext, Result, SandboxCapabilities, SandboxError,
-    SandboxPolicy, Tier, VERSION, ViolationAction, ViolationsConfig, WindowsConfig, WindowsOptions,
-    WindowsTier, resolve, resolve_filesystem, resolve_policy,
+    SandboxPolicy, Tier, VERSION, Violation, ViolationAction, ViolationsConfig, WindowsConfig,
+    WindowsOptions, WindowsTier, resolve, resolve_filesystem, resolve_policy,
 };
 pub use run::{SandboxedProcess, availability, run_unsandboxed, spawn};
 #[cfg(windows)]

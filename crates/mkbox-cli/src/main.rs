@@ -5,7 +5,10 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
-use mkbox::{Availability, BackendSelection, Command, Config, Platform, WindowsTier, resolve};
+use mkbox::{
+    Availability, BackendSelection, Command, Config, Platform, ViolationAction, WindowsTier,
+    resolve,
+};
 
 /// The config mkbox writes when asked to create a new one.
 const DEFAULT_CONFIG: &str = r#"version: 1
@@ -433,11 +436,27 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
         &options,
     )?;
     let status = wait_with_timeout(&mut process, timeout)?;
+    report_violations(&process.violations(), config.violations.on)?;
     if status.success() {
         Ok(())
     } else {
         Err(CliError::Exit(status))
     }
+}
+
+fn report_violations(violations: &[mkbox::Violation], on: ViolationAction) -> Result<(), CliError> {
+    for violation in violations {
+        eprintln!(
+            "mkbox: refused {}:{} ({})",
+            violation.host, violation.port, violation.reason
+        );
+    }
+    if on == ViolationAction::Error && !violations.is_empty() {
+        return Err(CliError::Setup(
+            "the sandbox refused a connection".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn availability(config: &Config) -> Availability {
