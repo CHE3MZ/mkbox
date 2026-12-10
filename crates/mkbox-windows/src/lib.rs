@@ -24,6 +24,6 @@ pub use credentials::SandboxCredentials;
 #[cfg(windows)]
 pub use desktop::PrivateDesktop;
 #[cfg(windows)]
-pub use spawn::run_as_sandbox;
+pub use spawn::{SandboxProcess, run_as_sandbox, spawn};
 #[cfg(windows)]
 pub use token::RestrictedToken;

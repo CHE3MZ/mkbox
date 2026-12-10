@@ -286,6 +286,7 @@ dependencies = [
  "mkbox-linux",
  "mkbox-macos",
  "mkbox-net",
+ "mkbox-windows",
 ]
 
 [[package]]

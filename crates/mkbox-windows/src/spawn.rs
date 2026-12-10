@@ -2,10 +2,13 @@
 
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::ExitStatusExt;
 use std::path::Path;
+use std::process::ExitStatus;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::CloseHandle;
+use mkbox_core::FilesystemPolicy;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -13,30 +16,114 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithLogonW, GetExitCodeProcess,
-    INFINITE, LOGON_WITH_PROFILE, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
+    GetProcessId, INFINITE, LOGON_WITH_PROFILE, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW,
     WaitForSingleObject,
 };
 
+use crate::acl::Sid;
 use crate::credentials::{self, SandboxCredentials};
 use crate::desktop::PrivateDesktop;
+use crate::fs;
 
-/// Run `program` as the sandbox account on a private desktop and return its
-/// exit code.
+/// A process started as the sandbox account.
 ///
-/// The account and password come from the setup script. The child starts
-/// suspended, is assigned to a kill-on-close job object, then resumed and waited
-/// on. The job is terminated after the child exits, so anything it started is
-/// cleaned up.
+/// The process runs in a kill-on-close job object and on a private desktop, so
+/// dropping this value closes the job and takes the whole tree with it.
+#[derive(Debug)]
+pub struct SandboxProcess {
+    process: HANDLE,
+    job: HANDLE,
+    _desktop: PrivateDesktop,
+}
+
+impl SandboxProcess {
+    /// The process id.
+    #[must_use]
+    pub fn id(&self) -> u32 {
+        unsafe { GetProcessId(self.process) }
+    }
+
+    /// Wait for the process to exit.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last operating system error when the exit code cannot be
+    /// read.
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        unsafe { WaitForSingleObject(self.process, INFINITE) };
+        let mut code = 0u32;
+        if unsafe { GetExitCodeProcess(self.process, &raw mut code) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(ExitStatus::from_raw(code))
+    }
+
+    /// Kill the process and everything it started.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last operating system error when the job cannot be
+    /// terminated.
+    pub fn kill(&mut self) -> io::Result<()> {
+        if unsafe { TerminateJobObject(self.job, 1) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SandboxProcess {
+    fn drop(&mut self) {
+        unsafe {
+            TerminateJobObject(self.job, 0);
+            CloseHandle(self.process);
+            CloseHandle(self.job);
+        }
+    }
+}
+
+/// Spawn `program` as the sandbox account after applying the filesystem policy.
+///
+/// The account and password come from the setup script. The policy is stamped
+/// onto the account SID, then the process starts suspended on a private
+/// desktop, joins a kill-on-close job object, and resumes.
 ///
 /// # Errors
 ///
 /// Returns [`io::ErrorKind::NotFound`] when the sandbox account has not been
-/// provisioned, and the last operating system error when the desktop, the job,
-/// or the process cannot be created.
-pub fn run_as_sandbox(program: &str, args: &[String], cwd: &Path) -> io::Result<u32> {
+/// provisioned, and the last operating system error when the account SID, an
+/// access change, the desktop, the job, or the process cannot be created.
+pub fn spawn(
+    filesystem: &FilesystemPolicy,
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+) -> io::Result<SandboxProcess> {
     let credentials = credentials::read()?;
+    let sid = Sid::from_account(&credentials.user)?;
+    fs::apply(filesystem, &sid)?;
     let mut desktop = PrivateDesktop::create()?;
-    launch(program, args, cwd, &credentials, &mut desktop)
+    let (process, job) = launch(program, args, cwd, &credentials, &mut desktop)?;
+    Ok(SandboxProcess {
+        process,
+        job,
+        _desktop: desktop,
+    })
+}
+
+/// Spawn `program` as the sandbox account and wait for it.
+///
+/// # Errors
+///
+/// Returns the same errors as [`spawn`].
+pub fn run_as_sandbox(
+    filesystem: &FilesystemPolicy,
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+) -> io::Result<u32> {
+    let mut process = spawn(filesystem, program, args, cwd)?;
+    Ok(process.wait()?.code().unwrap_or(1).cast_unsigned())
 }
 
 fn launch(
@@ -45,7 +132,7 @@ fn launch(
     cwd: &Path,
     credentials: &SandboxCredentials,
     desktop: &mut PrivateDesktop,
-) -> io::Result<u32> {
+) -> io::Result<(HANDLE, HANDLE)> {
     let command_line = build_command_line(program, args);
     let mut command: Vec<u16> = command_line
         .encode_utf16()
@@ -115,18 +202,12 @@ fn launch(
         return Err(error);
     }
 
-    let mut exit_code: u32 = 0;
     unsafe {
         AssignProcessToJobObject(job, info.hProcess);
         ResumeThread(info.hThread);
-        WaitForSingleObject(info.hProcess, INFINITE);
-        GetExitCodeProcess(info.hProcess, ptr::addr_of_mut!(exit_code));
-        TerminateJobObject(job, exit_code);
         CloseHandle(info.hThread);
-        CloseHandle(info.hProcess);
-        CloseHandle(job);
     }
-    Ok(exit_code)
+    Ok((info.hProcess, job))
 }
 
 fn build_command_line(program: &str, args: &[String]) -> String {
@@ -153,13 +234,14 @@ fn quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::run_as_sandbox;
+    use mkbox_core::FilesystemPolicy;
 
     #[test]
     fn the_sandbox_account_can_run_a_process() {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
         let cwd = std::path::Path::new(&root).join("System32");
         let args = vec!["/C".to_owned(), "exit 7".to_owned()];
-        match run_as_sandbox("cmd", &args, &cwd) {
+        match run_as_sandbox(&FilesystemPolicy::default(), "cmd", &args, &cwd) {
             Ok(code) => assert_eq!(code, 7),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => panic!("the sandbox process failed to start: {error}"),

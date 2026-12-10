@@ -12,9 +12,20 @@ use mkbox_core::{
 #[derive(Debug)]
 pub struct SandboxedProcess {
     resolution: Resolution,
-    child: Child,
+    inner: Inner,
     #[cfg(target_os = "linux")]
     bridge: Option<NetworkBridge>,
+}
+
+/// The running process, in whatever form the backend produced.
+#[derive(Debug)]
+enum Inner {
+    /// A child from the standard library.
+    #[cfg_attr(windows, allow(dead_code))]
+    Child(Child),
+    /// A process running as the provisioned Windows account.
+    #[cfg(windows)]
+    Windows(mkbox_windows::SandboxProcess),
 }
 
 impl SandboxedProcess {
@@ -33,13 +44,23 @@ impl SandboxedProcess {
     /// The process id.
     #[must_use]
     pub fn id(&self) -> u32 {
-        self.child.id()
+        match &self.inner {
+            Inner::Child(child) => child.id(),
+            #[cfg(windows)]
+            Inner::Windows(process) => process.id(),
+        }
     }
 
-    /// The underlying child, for streaming its standard streams.
-    #[must_use]
-    pub fn child(&mut self) -> &mut Child {
-        &mut self.child
+    /// The standard-library child, when the backend produced one.
+    ///
+    /// The Windows account path owns its process directly, so this is `None`
+    /// there.
+    pub fn child(&mut self) -> Option<&mut Child> {
+        match &mut self.inner {
+            Inner::Child(child) => Some(child),
+            #[cfg(windows)]
+            Inner::Windows(_) => None,
+        }
     }
 
     /// Wait for the process to exit.
@@ -48,7 +69,11 @@ impl SandboxedProcess {
     ///
     /// Returns the IO error from waiting.
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
-        self.child.wait()
+        match &mut self.inner {
+            Inner::Child(child) => child.wait(),
+            #[cfg(windows)]
+            Inner::Windows(process) => process.wait(),
+        }
     }
 
     /// Kill the process.
@@ -57,7 +82,11 @@ impl SandboxedProcess {
     ///
     /// Returns the IO error from killing.
     pub fn kill(&mut self) -> io::Result<()> {
-        self.child.kill()
+        match &mut self.inner {
+            Inner::Child(child) => child.kill(),
+            #[cfg(windows)]
+            Inner::Windows(process) => process.kill(),
+        }
     }
 }
 
@@ -91,6 +120,13 @@ pub fn spawn(
     {
         if resolution.tier == Tier::MacosSeatbelt {
             return spawn_macos(policy, command, resolution);
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if resolution.tier == Tier::WindowsElevated {
+            return spawn_windows(policy, command, resolution);
         }
     }
 
@@ -216,6 +252,27 @@ fn spawn_macos(
     spawn_prepared(&prepared, &command.cwd, resolution)
 }
 
+#[cfg(windows)]
+fn spawn_windows(
+    policy: &SandboxPolicy,
+    command: &Command,
+    resolution: Resolution,
+) -> Result<SandboxedProcess> {
+    let context = mkbox_core::ResolveContext::new(command.cwd.clone());
+    let resolved = mkbox_core::resolve_policy(policy, &context)?;
+    let process = mkbox_windows::spawn(
+        &resolved.filesystem,
+        &command.program,
+        &command.args,
+        &command.cwd,
+    )
+    .map_err(|error| SandboxError::Spawn(format!("could not run {}: {error}", command.program)))?;
+    Ok(SandboxedProcess {
+        resolution,
+        inner: Inner::Windows(process),
+    })
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn spawn_prepared(
     prepared: &mkbox_core::PreparedCommand,
@@ -235,7 +292,7 @@ fn spawn_prepared(
         })?;
     Ok(SandboxedProcess {
         resolution,
-        child,
+        inner: Inner::Child(child),
         #[cfg(target_os = "linux")]
         bridge: None,
     })
