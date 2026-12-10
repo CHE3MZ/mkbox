@@ -80,6 +80,10 @@ struct Cli {
     #[arg(short = 'd', long)]
     dir: Option<PathBuf>,
 
+    /// An identifier for this command, used to attribute violations.
+    #[arg(long)]
+    id: Option<String>,
+
     /// Use a JSON output format.
     #[arg(short = 'j', long)]
     json: bool,
@@ -408,6 +412,7 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
         program: program.clone(),
         args: args.to_vec(),
         cwd: absolute_dir(Some(&directory)),
+        id: cli.id.clone(),
         env: config
             .environment
             .set
@@ -472,8 +477,12 @@ fn forward_streams(process: &mut mkbox::SandboxedProcess) -> Vec<std::thread::Jo
 
 fn report_violations(violations: &[mkbox::Violation], on: ViolationAction) -> Result<(), CliError> {
     for violation in violations {
+        let tag = violation
+            .id
+            .as_deref()
+            .map_or_else(String::new, |id| format!("[{id}] "));
         eprintln!(
-            "mkbox: refused {}:{} ({})",
+            "mkbox: {tag}refused {}:{} ({})",
             violation.host, violation.port, violation.reason
         );
     }

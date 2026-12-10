@@ -12,4 +12,6 @@ pub struct Violation {
     pub port: u16,
     /// Why it was refused: `denied` by a rule, or `not-allowed` by default.
     pub reason: String,
+    /// The command id this belongs to, when the caller set one.
+    pub id: Option<String>,
 }

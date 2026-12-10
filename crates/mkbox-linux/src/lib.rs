@@ -297,6 +297,7 @@ mod tests {
             program: "echo".to_owned(),
             args: vec!["hello".to_owned()],
             cwd: PathBuf::from("/work"),
+            id: None,
             env: Vec::new(),
             env_remove: Vec::new(),
             clear_env: false,

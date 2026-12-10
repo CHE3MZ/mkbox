@@ -11,6 +11,8 @@ pub struct Command {
     pub args: Vec<String>,
     /// The directory the process starts in.
     pub cwd: PathBuf,
+    /// An identifier for this command, used to attribute violations.
+    pub id: Option<String>,
     /// Environment variables to set.
     pub env: Vec<(String, String)>,
     /// Inherited environment variables to remove.
@@ -27,6 +29,7 @@ impl Command {
             program: program.into(),
             args: Vec::new(),
             cwd: PathBuf::new(),
+            id: None,
             env: Vec::new(),
             env_remove: Vec::new(),
             clear_env: false,

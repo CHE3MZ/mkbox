@@ -244,7 +244,10 @@ pub fn spawn(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-fn violation_sink(store: &Arc<Mutex<Vec<Violation>>>) -> mkbox_net::ViolationSink {
+fn violation_sink(
+    store: &Arc<Mutex<Vec<Violation>>>,
+    id: Option<String>,
+) -> mkbox_net::ViolationSink {
     let store = Arc::clone(store);
     Arc::new(move |host: &str, port: u16, reason| {
         if let Ok(mut list) = store.lock() {
@@ -252,6 +255,7 @@ fn violation_sink(store: &Arc<Mutex<Vec<Violation>>>) -> mkbox_net::ViolationSin
                 host: host.to_owned(),
                 port,
                 reason: reason_label(reason).to_owned(),
+                id: id.clone(),
             });
         }
     })
@@ -280,7 +284,7 @@ fn spawn_linux(
         None
     } else {
         let policy = mkbox_net::ProxyPolicy::new(resolved.network.clone())
-            .with_violations(violation_sink(&violations));
+            .with_violations(violation_sink(&violations, command.id.clone()));
         Some(start_bridge(policy).map_err(|error| {
             SandboxError::Spawn(format!("could not start the network bridge: {error}"))
         })?)
@@ -379,7 +383,7 @@ fn spawn_macos(
         None
     } else {
         let policy = mkbox_net::ProxyPolicy::new(resolved.network.clone())
-            .with_violations(violation_sink(&violations));
+            .with_violations(violation_sink(&violations, command.id.clone()));
         Some(mkbox_net::Proxy::spawn_loopback(policy).map_err(|error| {
             SandboxError::Spawn(format!("could not start the network proxy: {error}"))
         })?)
@@ -410,7 +414,7 @@ fn spawn_windows(
         None
     } else {
         let policy = mkbox_net::ProxyPolicy::new(resolved.network.clone())
-            .with_violations(violation_sink(&violations));
+            .with_violations(violation_sink(&violations, command.id.clone()));
         Some(
             mkbox_net::Proxy::spawn_in_range(policy, port_range).map_err(|error| {
                 SandboxError::Spawn(format!("could not start the network proxy: {error}"))
