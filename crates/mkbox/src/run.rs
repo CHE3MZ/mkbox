@@ -87,6 +87,16 @@ impl SandboxedProcess {
         }
     }
 
+    /// Take the reader for the process's combined output, on backends that
+    /// capture it into one stream.
+    pub fn take_output(&mut self) -> Option<std::fs::File> {
+        match &mut self.inner {
+            Inner::Child(_) => None,
+            #[cfg(windows)]
+            Inner::Windows(process) => process.take_output(),
+        }
+    }
+
     /// Wait for the process to exit.
     ///
     /// # Errors

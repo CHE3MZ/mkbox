@@ -6,6 +6,7 @@
 
 #![cfg(windows)]
 
+use std::io::Read;
 use std::path::PathBuf;
 
 #[test]
@@ -17,7 +18,7 @@ fn the_runner_runs_the_target_as_the_sandbox_account() {
         "--runner".to_owned(),
         "cmd".to_owned(),
         "/C".to_owned(),
-        "exit 7".to_owned(),
+        "echo mkbox-runner-output & exit 7".to_owned(),
     ];
     let filesystem = mkbox_core::FilesystemPolicy::default();
     let program = runner.to_string_lossy().into_owned();
@@ -28,9 +29,13 @@ fn the_runner_runs_the_target_as_the_sandbox_account() {
     )];
     match mkbox_windows::spawn(&filesystem, &program, &args, &env, &[], false, &system32()) {
         Ok(mut process) => {
+            let mut output = process.take_output().expect("captured output");
+            let mut text = String::new();
+            output.read_to_string(&mut text).expect("read output");
             let status = process.wait().expect("wait for the runner");
             let message = std::fs::read_to_string(&log).unwrap_or_default();
             assert_eq!(status.code(), Some(7), "runner log: {message}");
+            assert!(text.contains("mkbox-runner-output"), "captured: {text:?}");
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => panic!("the restricted runner failed to start: {error}"),

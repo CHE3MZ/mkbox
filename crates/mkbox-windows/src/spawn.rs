@@ -2,6 +2,7 @@
 
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::FromRawHandle;
 use std::os::windows::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
@@ -9,15 +10,20 @@ use std::ptr;
 
 use mkbox_core::FilesystemPolicy;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject,
 };
+use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessWithLogonW,
     GetExitCodeProcess, GetProcessId, INFINITE, LOGON_WITH_PROFILE, PROCESS_INFORMATION,
-    ResumeThread, STARTUPINFOW, WaitForSingleObject,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
 };
 
 use crate::acl::Sid;
@@ -34,6 +40,7 @@ use crate::token::RestrictedToken;
 pub struct SandboxProcess {
     process: HANDLE,
     job: HANDLE,
+    output: Option<std::fs::File>,
     _desktop: PrivateDesktop,
 }
 
@@ -77,6 +84,11 @@ impl SandboxProcess {
             }
             _ => Err(io::Error::last_os_error()),
         }
+    }
+
+    /// Take the reader for the process's combined output, if it was captured.
+    pub fn take_output(&mut self) -> Option<std::fs::File> {
+        self.output.take()
     }
 
     /// Kill the process and everything it started.
@@ -130,21 +142,41 @@ pub fn spawn(
     grant_working_directory(cwd, &sid);
     crate::desktop::grant_on_window_station(&sid)?;
     let mut desktop = PrivateDesktop::create()?;
-    let (process, job) = launch(
+    let (output, write) = create_output_pipe()?;
+    let launched = launch(
         program,
         args,
         cwd,
         env,
         env_remove,
         clear_env,
+        write,
         &credentials,
         &mut desktop,
-    )?;
+    );
+    unsafe { CloseHandle(write) };
+    let (process, job) = launched?;
     Ok(SandboxProcess {
         process,
         job,
+        output: Some(output),
         _desktop: desktop,
     })
+}
+
+fn create_output_pipe() -> io::Result<(std::fs::File, HANDLE)> {
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
+        lpSecurityDescriptor: ptr::null_mut(),
+        bInheritHandle: 1,
+    };
+    let mut read: HANDLE = ptr::null_mut();
+    let mut write: HANDLE = ptr::null_mut();
+    if unsafe { CreatePipe(&raw mut read, &raw mut write, &raw mut attributes, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let file = unsafe { std::fs::File::from_raw_handle(read) };
+    Ok((file, write))
 }
 
 /// Spawn `program` as the sandbox account and wait for it.
@@ -191,6 +223,10 @@ pub fn run_restricted_child(program: &str, args: &[String], cwd: &Path) -> io::R
 
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(u32::MAX);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    startup.hStdOutput = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    startup.hStdError = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
     let created = unsafe {
@@ -200,7 +236,7 @@ pub fn run_restricted_child(program: &str, args: &[String], cwd: &Path) -> io::R
             command.as_mut_ptr(),
             ptr::null(),
             ptr::null(),
-            0,
+            1,
             CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
             environment.as_ptr().cast(),
             directory.as_ptr(),
@@ -235,6 +271,7 @@ fn launch(
     env: &[(String, String)],
     env_remove: &[String],
     clear_env: bool,
+    output: HANDLE,
     credentials: &SandboxCredentials,
     desktop: &mut PrivateDesktop,
 ) -> io::Result<(HANDLE, HANDLE)> {
@@ -264,6 +301,10 @@ fn launch(
 
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(u32::MAX);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    startup.hStdOutput = output;
+    startup.hStdError = output;
     startup.lpDesktop = desktop.startup_desktop();
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
@@ -406,6 +447,24 @@ fn quote(value: &str) -> String {
 mod tests {
     use super::{environment_block, run_as_sandbox};
     use mkbox_core::FilesystemPolicy;
+
+    #[test]
+    fn the_account_output_reaches_the_reader() {
+        let filesystem = FilesystemPolicy::default();
+        let args = vec!["/C".to_owned(), "echo mkbox-capture".to_owned()];
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+        let cwd = std::path::Path::new(&root).join("System32");
+        let mut process = match super::spawn(&filesystem, "cmd", &args, &[], &[], false, &cwd) {
+            Ok(process) => process,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("the sandbox process failed to start: {error}"),
+        };
+        let mut output = process.take_output().expect("output reader");
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut output, &mut text).expect("read output");
+        let _ = process.wait();
+        assert!(text.contains("mkbox-capture"), "captured: {text:?}");
+    }
 
     #[test]
     fn an_environment_block_overrides_and_terminates() {

@@ -458,18 +458,22 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
 /// Backends that hand back piped output get a reader thread each; the Windows
 /// account path has no pipes, so this returns nothing there.
 fn forward_streams(process: &mut mkbox::SandboxedProcess) -> Vec<std::thread::JoinHandle<()>> {
-    let Some(child) = process.child() else {
-        return Vec::new();
-    };
     let mut readers = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        readers.push(std::thread::spawn(move || {
-            let _ = std::io::copy(&mut stdout, &mut std::io::stdout());
-        }));
+    if let Some(child) = process.child() {
+        if let Some(mut stdout) = child.stdout.take() {
+            readers.push(std::thread::spawn(move || {
+                let _ = std::io::copy(&mut stdout, &mut std::io::stdout());
+            }));
+        }
+        if let Some(mut stderr) = child.stderr.take() {
+            readers.push(std::thread::spawn(move || {
+                let _ = std::io::copy(&mut stderr, &mut std::io::stderr());
+            }));
+        }
     }
-    if let Some(mut stderr) = child.stderr.take() {
+    if let Some(mut output) = process.take_output() {
         readers.push(std::thread::spawn(move || {
-            let _ = std::io::copy(&mut stderr, &mut std::io::stderr());
+            let _ = std::io::copy(&mut output, &mut std::io::stdout());
         }));
     }
     readers
