@@ -51,6 +51,10 @@ const DEFAULT_CONFIG_NAME: &str = "mkbox.yml";
 /// The config file names mkbox looks for, in priority order.
 const CONFIG_CANDIDATES: [&str; 4] = ["mkbox.yml", "mkbox.yaml", ".mkbox.yml", ".mkbox.yaml"];
 
+/// The setup script bundled into the CLI.
+#[cfg(windows)]
+const WINDOWS_SETUP_SCRIPT: &str = include_str!("mkbox-setup.ps1");
+
 /// Run commands in a sandbox.
 #[derive(Debug, Parser)]
 #[command(name = "mkbox", version, about = "Run commands in a sandbox")]
@@ -163,8 +167,9 @@ enum CliError {
     },
     #[error(transparent)]
     Sandbox(#[from] mkbox::SandboxError),
-    #[error("not implemented yet: {0}")]
-    NotImplemented(String),
+    #[error("setup failed: {0}")]
+    #[allow(dead_code)]
+    Setup(String),
     #[error("could not wait for the sandboxed process: {source}")]
     Wait { source: std::io::Error },
     #[error("the command exited with {0}")]
@@ -247,19 +252,55 @@ fn health(cli: &Cli) -> Result<(), CliError> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn setup(action: SetupAction) -> Result<(), CliError> {
-    match Platform::current() {
-        Platform::Windows => Err(CliError::NotImplemented(format!(
-            "the Windows {} step is not implemented yet",
-            match action {
-                SetupAction::Install => "install",
-                SetupAction::Uninstall => "uninstall",
-            }
-        ))),
-        Platform::Linux | Platform::Macos => {
-            println!("nothing to set up on this platform");
-            Ok(())
-        }
+    run_windows_setup(action)
+}
+
+#[cfg(not(windows))]
+#[allow(clippy::unnecessary_wraps)]
+fn setup(_action: SetupAction) -> Result<(), CliError> {
+    println!("nothing to set up on this platform");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_windows_setup(action: SetupAction) -> Result<(), CliError> {
+    let directory = std::env::var_os("LOCALAPPDATA")
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+        .join("mkbox");
+    std::fs::create_dir_all(&directory).map_err(|error| {
+        CliError::Setup(format!("could not create {}: {error}", directory.display()))
+    })?;
+    let script = directory.join("mkbox-setup.ps1");
+    std::fs::write(&script, WINDOWS_SETUP_SCRIPT).map_err(|error| {
+        CliError::Setup(format!("could not write {}: {error}", script.display()))
+    })?;
+
+    let action_name = match action {
+        SetupAction::Install => "install",
+        SetupAction::Uninstall => "uninstall",
+    };
+    let command = format!(
+        "Start-Process -FilePath powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}','{action_name}'",
+        script.display()
+    );
+    let status = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &command,
+        ])
+        .status()
+        .map_err(|error| CliError::Setup(format!("could not start the setup script: {error}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CliError::Setup(format!(
+            "the setup script exited with {status}"
+        )))
     }
 }
 
@@ -454,12 +495,16 @@ mod tests {
     }
 
     #[test]
-    fn setup_matches_the_platform() {
-        let cli = parse(&["mkbox", "--setup"]);
-        #[cfg(windows)]
-        assert!(matches!(run(&cli), Err(CliError::NotImplemented(_))));
-        #[cfg(not(windows))]
-        assert!(run(&cli).is_ok());
+    #[cfg(not(windows))]
+    fn setup_does_nothing_off_windows() {
+        assert!(run(&parse(&["mkbox", "--setup"])).is_ok());
+        assert!(run(&parse(&["mkbox", "--setup", "uninstall"])).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_setup_script_is_bundled() {
+        assert!(super::WINDOWS_SETUP_SCRIPT.contains("mkbox-sandbox"));
     }
 
     #[test]

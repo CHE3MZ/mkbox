@@ -1,0 +1,78 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet('install', 'uninstall')]
+    [string]$Action
+)
+
+$ErrorActionPreference = 'Stop'
+
+$SandboxUser = 'mkbox-sandbox'
+$SandboxGroup = 'mkbox-sandbox-users'
+$StateKey = 'HKLM:\SOFTWARE\mkbox'
+
+function Assert-Administrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        Write-Error 'mkbox setup must run from an elevated PowerShell session.'
+        exit 1
+    }
+}
+
+function New-SandboxPassword {
+    $bytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    return [Convert]::ToBase64String($bytes)
+}
+
+function Install-Sandbox {
+    if (-not (Get-LocalGroup -Name $SandboxGroup -ErrorAction SilentlyContinue)) {
+        New-LocalGroup -Name $SandboxGroup -Description 'mkbox sandbox users' | Out-Null
+    }
+
+    $password = New-SandboxPassword
+    $secure = ConvertTo-SecureString $password -AsPlainText -Force
+    if (Get-LocalUser -Name $SandboxUser -ErrorAction SilentlyContinue) {
+        Set-LocalUser -Name $SandboxUser -Password $secure
+    }
+    else {
+        New-LocalUser -Name $SandboxUser -Password $secure -PasswordNeverExpires -AccountNeverExpires -UserMayNotChangePassword -Description 'mkbox sandbox account' | Out-Null
+    }
+
+    Add-LocalGroupMember -Group 'Users' -Member $SandboxUser -ErrorAction SilentlyContinue
+    Add-LocalGroupMember -Group $SandboxGroup -Member $SandboxUser -ErrorAction SilentlyContinue
+
+    $special = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
+    New-Item -Path $special -Force | Out-Null
+    New-ItemProperty -Path $special -Name $SandboxUser -Value 0 -PropertyType DWord -Force | Out-Null
+
+    $protected = [Security.Cryptography.ProtectedData]::Protect(
+        [Text.Encoding]::UTF8.GetBytes($password),
+        $null,
+        [Security.Cryptography.DataProtectionScope]::LocalMachine
+    )
+    New-Item -Path $StateKey -Force | Out-Null
+    New-ItemProperty -Path $StateKey -Name 'SandboxUser' -Value $SandboxUser -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $StateKey -Name 'SandboxPassword' -Value ([Convert]::ToBase64String($protected)) -PropertyType String -Force | Out-Null
+
+    Write-Host "mkbox: sandbox account '$SandboxUser' is ready."
+}
+
+function Uninstall-Sandbox {
+    if (Get-LocalUser -Name $SandboxUser -ErrorAction SilentlyContinue) {
+        Remove-LocalUser -Name $SandboxUser
+    }
+    if (Get-LocalGroup -Name $SandboxGroup -ErrorAction SilentlyContinue) {
+        Remove-LocalGroup -Name $SandboxGroup
+    }
+    Remove-Item -Path $StateKey -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name $SandboxUser -ErrorAction SilentlyContinue
+    Write-Host "mkbox: sandbox account '$SandboxUser' removed."
+}
+
+Assert-Administrator
+
+switch ($Action) {
+    'install' { Install-Sandbox }
+    'uninstall' { Uninstall-Sandbox }
+}
