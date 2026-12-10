@@ -157,27 +157,7 @@ fn launch(
         .collect();
     let environment = environment_block(env);
 
-    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-    if job.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    let length = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
-        .unwrap_or(u32::MAX);
-    let configured = unsafe {
-        SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            ptr::addr_of!(limits).cast(),
-            length,
-        )
-    };
-    if configured == 0 {
-        let error = io::Error::last_os_error();
-        unsafe { CloseHandle(job) };
-        return Err(error);
-    }
+    let job = create_job()?;
 
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(u32::MAX);
@@ -211,6 +191,31 @@ fn launch(
         CloseHandle(info.hThread);
     }
     Ok((info.hProcess, job))
+}
+
+fn create_job() -> io::Result<HANDLE> {
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    let length = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+        .unwrap_or(u32::MAX);
+    let configured = unsafe {
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            ptr::addr_of!(limits).cast(),
+            length,
+        )
+    };
+    if configured == 0 {
+        let error = io::Error::last_os_error();
+        unsafe { CloseHandle(job) };
+        return Err(error);
+    }
+    Ok(job)
 }
 
 fn environment_block(overrides: &[(String, String)]) -> Vec<u16> {
