@@ -16,4 +16,4 @@ pub use mkbox_core::{
     Resolution, ResolveContext, Result, SandboxCapabilities, SandboxError, SandboxPolicy, Tier,
     VERSION, resolve, resolve_filesystem, resolve_policy,
 };
-pub use run::{SandboxedProcess, spawn};
+pub use run::{SandboxedProcess, availability, spawn};

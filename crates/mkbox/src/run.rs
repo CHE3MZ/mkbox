@@ -90,6 +90,22 @@ impl SandboxedProcess {
     }
 }
 
+/// What this host can currently provide, discovered at runtime.
+///
+/// The Windows account path is the only place a backend needs provisioning, so
+/// every other platform reports the default.
+#[must_use]
+pub fn availability() -> Availability {
+    #[cfg(windows)]
+    {
+        mkbox_windows::availability()
+    }
+    #[cfg(not(windows))]
+    {
+        Availability::default()
+    }
+}
+
 /// Spawn `command` under `policy`.
 ///
 /// `selection` picks the backend, `platform` is the OS to target, and

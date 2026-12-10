@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
-use mkbox::{Availability, BackendSelection, Command, Config, Platform, resolve};
+use mkbox::{BackendSelection, Command, Config, Platform, resolve};
 
 /// The config mkbox writes when asked to create a new one.
 const DEFAULT_CONFIG: &str = r#"version: 1
@@ -219,7 +219,7 @@ fn health(cli: &Cli) -> Result<(), CliError> {
     let policy = config.policy(cli.profile.as_deref())?;
     let selection = selection(cli, &config);
     let platform = Platform::current();
-    let availability = Availability::default();
+    let availability = mkbox::availability();
     let resolution = resolve(selection, platform, availability, &policy)?;
 
     if cli.json {
@@ -325,7 +325,7 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
     let policy = config.policy(cli.profile.as_deref())?;
     let selection = selection(cli, &config);
     let platform = Platform::current();
-    let availability = Availability::default();
+    let availability = mkbox::availability();
 
     let (program, args) = cli
         .command

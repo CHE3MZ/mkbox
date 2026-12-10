@@ -13,6 +13,8 @@ mod desktop;
 #[cfg(windows)]
 pub mod fs;
 #[cfg(windows)]
+mod probe;
+#[cfg(windows)]
 mod spawn;
 #[cfg(windows)]
 mod token;
@@ -23,6 +25,8 @@ pub use acl::{Sid, contains, deny, grant, remove};
 pub use credentials::SandboxCredentials;
 #[cfg(windows)]
 pub use desktop::PrivateDesktop;
+#[cfg(windows)]
+pub use probe::availability;
 #[cfg(windows)]
 pub use spawn::{SandboxProcess, run_as_sandbox, spawn};
 #[cfg(windows)]
