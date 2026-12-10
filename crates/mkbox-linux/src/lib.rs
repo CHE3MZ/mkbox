@@ -19,6 +19,10 @@ pub struct BwrapOptions {
     pub apply_helper: Option<PathBuf>,
     /// The proxy socket to relay through, if network egress is allowed.
     pub proxy: Option<ProxySocket>,
+    /// Whether the Landlock layer is applied inside the sandbox.
+    pub landlock: bool,
+    /// Whether the sandbox may create nested user namespaces.
+    pub allow_nested_user_namespaces: bool,
 }
 
 /// A Unix socket the sandbox reaches its proxy through.
@@ -38,6 +42,8 @@ impl Default for BwrapOptions {
             bwrap: PathBuf::from("bwrap"),
             apply_helper: None,
             proxy: None,
+            landlock: true,
+            allow_nested_user_namespaces: false,
         }
     }
 }
@@ -77,13 +83,7 @@ pub fn prepare(
         push_proxy(&mut args, proxy);
     }
     push_environment(&mut args, command);
-    push_command(
-        &mut args,
-        command,
-        &policy.filesystem,
-        options.apply_helper.as_deref(),
-        options.proxy.as_ref(),
-    );
+    push_command(&mut args, command, &policy.filesystem, options);
 
     Ok(PreparedCommand {
         program: options.bwrap.clone(),
@@ -226,13 +226,18 @@ fn push_command(
     args: &mut Vec<String>,
     command: &Command,
     filesystem: &FilesystemPolicy,
-    helper: Option<&Path>,
-    proxy: Option<&ProxySocket>,
+    options: &BwrapOptions,
 ) {
     push2(args, "--chdir", &path_to_string(&command.cwd));
     args.push("--".to_owned());
-    if let Some(helper) = helper {
+    if let Some(helper) = &options.apply_helper {
         args.push(path_to_string(helper));
+        if !options.landlock {
+            args.push("--no-landlock".to_owned());
+        }
+        if options.allow_nested_user_namespaces {
+            args.push("--allow-nested-namespaces".to_owned());
+        }
         for entry in &filesystem.allow_write {
             match entry {
                 PathEntry::All => push2(args, "--allow-write", "/"),
@@ -242,7 +247,7 @@ fn push_command(
         }
         args.push("--".to_owned());
     }
-    if let Some(proxy) = proxy {
+    if let Some(proxy) = &options.proxy {
         args.push("sh".to_owned());
         args.push("-c".to_owned());
         args.push(relay_script(proxy));
@@ -514,6 +519,7 @@ mod tests {
             bwrap: PathBuf::from("bwrap"),
             apply_helper: Some(PathBuf::from("/usr/bin/mkbox-linux-apply")),
             proxy: None,
+            ..BwrapOptions::default()
         };
         let prepared = prepare(&policy, &command(), &options).expect("prepare should succeed");
         let text = path.to_string_lossy().into_owned();
@@ -532,6 +538,27 @@ mod tests {
     }
 
     #[test]
+    fn hardening_flags_follow_the_options() {
+        let options = BwrapOptions {
+            apply_helper: Some(PathBuf::from("/usr/bin/mkbox-linux-apply")),
+            landlock: false,
+            allow_nested_user_namespaces: true,
+            ..BwrapOptions::default()
+        };
+        let prepared = prepare(&SandboxPolicy::default(), &command(), &options)
+            .expect("prepare should succeed");
+        assert!(has_sequence(
+            &prepared.args,
+            &[
+                "/usr/bin/mkbox-linux-apply",
+                "--no-landlock",
+                "--allow-nested-namespaces",
+                "--",
+            ],
+        ));
+    }
+
+    #[test]
     fn a_proxy_mounts_the_socket_and_wraps_the_command() {
         let options = BwrapOptions {
             bwrap: PathBuf::from("bwrap"),
@@ -541,6 +568,7 @@ mod tests {
                 sandbox_path: "/dev/mkbox-proxy.sock".to_owned(),
                 port: 3128,
             }),
+            ..BwrapOptions::default()
         };
         let prepared = prepare(&SandboxPolicy::default(), &command(), &options)
             .expect("prepare should succeed");

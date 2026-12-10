@@ -507,6 +507,8 @@ fn spawn_linux(
             .unwrap_or_else(|| std::path::PathBuf::from("bwrap")),
         apply_helper: mkbox_linux::locate_apply_helper(),
         proxy,
+        landlock: options.linux.landlock,
+        allow_nested_user_namespaces: options.linux.allow_nested_user_namespaces,
     };
     let prepared = mkbox_linux::prepare(resolved, command, &bwrap)?;
     let mut process = spawn_prepared(&prepared, &command.cwd, resolution, options.pty)?;

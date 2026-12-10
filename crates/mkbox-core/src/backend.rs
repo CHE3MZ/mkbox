@@ -19,10 +19,24 @@ pub struct BackendOptions {
 }
 
 /// Linux backend tuning.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinuxOptions {
     /// A specific bubblewrap path, or the system one.
     pub bwrap_path: Option<PathBuf>,
+    /// Whether the Landlock layer is applied inside the sandbox.
+    pub landlock: bool,
+    /// Whether the sandbox may create nested user namespaces.
+    pub allow_nested_user_namespaces: bool,
+}
+
+impl Default for LinuxOptions {
+    fn default() -> Self {
+        Self {
+            bwrap_path: None,
+            landlock: true,
+            allow_nested_user_namespaces: false,
+        }
+    }
 }
 
 /// macOS backend tuning.

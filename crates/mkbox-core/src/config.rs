@@ -113,6 +113,8 @@ impl Config {
             pty: false,
             linux: LinuxOptions {
                 bwrap_path: self.linux.bwrap_path.clone(),
+                landlock: self.linux.landlock,
+                allow_nested_user_namespaces: self.linux.allow_nested_user_namespaces,
             },
             macos: MacosOptions {
                 allow_apple_events: self.macos.allow_apple_events,

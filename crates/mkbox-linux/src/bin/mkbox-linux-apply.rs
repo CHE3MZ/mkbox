@@ -14,17 +14,28 @@ mod linux {
     use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
 
     pub fn run() -> Result<(), String> {
-        let (allow_write, command) = parse(std::env::args().skip(1))?;
-        apply_landlock(&allow_write)?;
-        apply_seccomp()?;
-        exec(&command)
+        let options = parse(std::env::args().skip(1))?;
+        if options.landlock {
+            apply_landlock(&options.allow_write)?;
+        }
+        apply_seccomp(options.allow_nested_namespaces)?;
+        exec(&options.command)
     }
 
-    fn parse(
-        arguments: impl Iterator<Item = String>,
-    ) -> Result<(Vec<PathBuf>, Vec<String>), String> {
-        let mut allow_write = Vec::new();
-        let mut command = Vec::new();
+    struct Options {
+        allow_write: Vec<PathBuf>,
+        command: Vec<String>,
+        landlock: bool,
+        allow_nested_namespaces: bool,
+    }
+
+    fn parse(arguments: impl Iterator<Item = String>) -> Result<Options, String> {
+        let mut options = Options {
+            allow_write: Vec::new(),
+            command: Vec::new(),
+            landlock: true,
+            allow_nested_namespaces: false,
+        };
         let mut arguments = arguments;
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
@@ -32,19 +43,21 @@ mod linux {
                     let path = arguments
                         .next()
                         .ok_or_else(|| "--allow-write needs a path".to_owned())?;
-                    allow_write.push(PathBuf::from(path));
+                    options.allow_write.push(PathBuf::from(path));
                 }
+                "--no-landlock" => options.landlock = false,
+                "--allow-nested-namespaces" => options.allow_nested_namespaces = true,
                 "--" => {
-                    command.extend(arguments);
+                    options.command.extend(arguments);
                     break;
                 }
                 other => return Err(format!("unexpected argument: {other}")),
             }
         }
-        if command.is_empty() {
+        if options.command.is_empty() {
             return Err("no command given".to_owned());
         }
-        Ok((allow_write, command))
+        Ok(options)
     }
 
     fn apply_landlock(allow_write: &[PathBuf]) -> Result<(), String> {
@@ -65,8 +78,8 @@ mod linux {
         Ok(())
     }
 
-    fn apply_seccomp() -> Result<(), String> {
-        let syscalls = [
+    fn apply_seccomp(allow_nested_namespaces: bool) -> Result<(), String> {
+        let mut syscalls = vec![
             libc::SYS_io_uring_setup,
             libc::SYS_io_uring_enter,
             libc::SYS_io_uring_register,
@@ -83,10 +96,12 @@ mod linux {
             libc::SYS_umount2,
             libc::SYS_pivot_root,
             libc::SYS_chroot,
-            libc::SYS_setns,
-            libc::SYS_unshare,
             libc::SYS_open_by_handle_at,
         ];
+        if !allow_nested_namespaces {
+            syscalls.push(libc::SYS_setns);
+            syscalls.push(libc::SYS_unshare);
+        }
         let mut filter: BTreeMap<i64, Vec<seccompiler::SeccompRule>> = BTreeMap::new();
         for syscall in syscalls {
             filter.insert(syscall, Vec::new());
