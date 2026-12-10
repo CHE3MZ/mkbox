@@ -300,10 +300,31 @@ fn spawn_windows(
 ) -> Result<SandboxedProcess> {
     let context = mkbox_core::ResolveContext::new(command.cwd.clone());
     let resolved = mkbox_core::resolve_policy(policy, &context)?;
+    let proxy_port = if resolved.network.allowed_domains.is_empty() {
+        None
+    } else {
+        Some(
+            mkbox_net::Proxy::spawn_in_range(
+                mkbox_net::ProxyPolicy::new(resolved.network.clone()),
+                mkbox_windows::wfp::DEFAULT_PROXY_PORT_RANGE,
+            )
+            .map_err(|error| {
+                SandboxError::Spawn(format!("could not start the network proxy: {error}"))
+            })?,
+        )
+    };
+    let mut env = Vec::new();
+    if let Some(port) = proxy_port {
+        let url = format!("http://127.0.0.1:{port}");
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+            env.push((key.to_owned(), url.clone()));
+        }
+    }
     let process = mkbox_windows::spawn(
         &resolved.filesystem,
         &command.program,
         &command.args,
+        &env,
         &command.cwd,
     )
     .map_err(|error| SandboxError::Spawn(format!("could not run {}: {error}", command.program)))?;

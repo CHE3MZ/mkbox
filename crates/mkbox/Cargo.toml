@@ -19,6 +19,7 @@ mkbox-macos.workspace = true
 mkbox-net.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+mkbox-net.workspace = true
 mkbox-windows.workspace = true
 
 [lints]

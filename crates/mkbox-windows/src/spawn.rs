@@ -97,13 +97,14 @@ pub fn spawn(
     filesystem: &FilesystemPolicy,
     program: &str,
     args: &[String],
+    env: &[(String, String)],
     cwd: &Path,
 ) -> io::Result<SandboxProcess> {
     let credentials = credentials::read()?;
     let sid = Sid::from_account(&credentials.user)?;
     fs::apply(filesystem, &sid)?;
     let mut desktop = PrivateDesktop::create()?;
-    let (process, job) = launch(program, args, cwd, &credentials, &mut desktop)?;
+    let (process, job) = launch(program, args, cwd, env, &credentials, &mut desktop)?;
     Ok(SandboxProcess {
         process,
         job,
@@ -122,7 +123,7 @@ pub fn run_as_sandbox(
     args: &[String],
     cwd: &Path,
 ) -> io::Result<u32> {
-    let mut process = spawn(filesystem, program, args, cwd)?;
+    let mut process = spawn(filesystem, program, args, &[], cwd)?;
     Ok(process.wait()?.code().unwrap_or(1).cast_unsigned())
 }
 
@@ -130,6 +131,7 @@ fn launch(
     program: &str,
     args: &[String],
     cwd: &Path,
+    env: &[(String, String)],
     credentials: &SandboxCredentials,
     desktop: &mut PrivateDesktop,
 ) -> io::Result<(HANDLE, HANDLE)> {
@@ -153,6 +155,7 @@ fn launch(
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
+    let environment = environment_block(env);
 
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if job.is_null() {
@@ -190,7 +193,7 @@ fn launch(
             ptr::null(),
             command.as_mut_ptr(),
             CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-            ptr::null(),
+            environment.as_ptr().cast(),
             directory.as_ptr(),
             ptr::addr_of!(startup),
             ptr::addr_of_mut!(info),
@@ -208,6 +211,36 @@ fn launch(
         CloseHandle(info.hThread);
     }
     Ok((info.hProcess, job))
+}
+
+fn environment_block(overrides: &[(String, String)]) -> Vec<u16> {
+    let mut entries: Vec<(String, String)> = std::env::vars_os()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    for (key, value) in overrides {
+        if let Some(existing) = entries
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+        {
+            existing.1.clone_from(value);
+        } else {
+            entries.push((key.clone(), value.clone()));
+        }
+    }
+    entries.sort_by_key(|a| a.0.to_ascii_uppercase());
+
+    let mut block = Vec::new();
+    for (key, value) in entries {
+        block.extend(format!("{key}={value}").encode_utf16());
+        block.push(0);
+    }
+    block.push(0);
+    block
 }
 
 fn build_command_line(program: &str, args: &[String]) -> String {
@@ -233,8 +266,18 @@ fn quote(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::run_as_sandbox;
+    use super::{environment_block, run_as_sandbox};
     use mkbox_core::FilesystemPolicy;
+
+    #[test]
+    fn an_environment_block_overrides_and_terminates() {
+        let block =
+            environment_block(&[("HTTP_PROXY".to_owned(), "http://127.0.0.1:1".to_owned())]);
+        assert_eq!(block.last(), Some(&0));
+        assert_eq!(block.get(block.len() - 2), Some(&0));
+        let text = String::from_utf16_lossy(&block);
+        assert!(text.contains("HTTP_PROXY=http://127.0.0.1:1"));
+    }
 
     #[test]
     fn the_sandbox_account_can_run_a_process() {

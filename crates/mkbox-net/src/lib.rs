@@ -160,6 +160,44 @@ impl Proxy {
         Ok(port)
     }
 
+    /// Bind a loopback listener on the first free port in `range` and serve in
+    /// a background thread.
+    ///
+    /// Returns the bound port. The background thread runs until the process
+    /// exits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] for a reversed range,
+    /// [`io::ErrorKind::AddrInUse`] when every port is taken, and the IO error
+    /// from binding a listener.
+    pub fn spawn_in_range(policy: ProxyPolicy, range: (u16, u16)) -> io::Result<u16> {
+        if range.0 > range.1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the proxy port range is reversed",
+            ));
+        }
+        for port in range.0..=range.1 {
+            match TcpListener::bind(("127.0.0.1", port)) {
+                Ok(listener) => {
+                    let bound = listener.local_addr()?.port();
+                    let proxy = Self::new(policy);
+                    thread::spawn(move || {
+                        let _ = proxy.serve(&listener);
+                    });
+                    return Ok(bound);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "no free port in the proxy range",
+        ))
+    }
+
     /// Serve connections from `listener` until it stops accepting.
     ///
     /// # Errors
@@ -399,6 +437,20 @@ mod tests {
             allow_unix_sockets: Vec::new(),
             deny_resolved_addresses: Vec::new(),
         })
+    }
+
+    #[test]
+    fn a_proxy_binds_inside_the_range() {
+        let port =
+            Proxy::spawn_in_range(policy(&["example.com"], &[], false), (0, 0)).expect("bind");
+        assert!(port > 0);
+    }
+
+    #[test]
+    fn a_reversed_proxy_range_is_rejected() {
+        let error =
+            Proxy::spawn_in_range(policy(&[], &[], false), (500, 400)).expect_err("reversed");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     fn read_line(stream: &mut TcpStream) -> String {
