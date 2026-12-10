@@ -13,7 +13,7 @@ use crate::credentials;
 #[must_use]
 pub fn availability() -> Availability {
     Availability {
-        psec: false,
+        psec: crate::psec::available(),
         elevated_provisioned: elevated(),
     }
 }

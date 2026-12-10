@@ -41,7 +41,27 @@ pub struct SandboxProcess {
     process: HANDLE,
     job: HANDLE,
     output: Option<std::fs::File>,
-    _desktop: PrivateDesktop,
+    _desktop: Option<PrivateDesktop>,
+    _environment: Option<crate::psec::Environment>,
+}
+
+impl SandboxProcess {
+    /// Build a process handle from its parts.
+    pub(crate) fn new(
+        process: HANDLE,
+        job: HANDLE,
+        output: Option<std::fs::File>,
+        desktop: Option<PrivateDesktop>,
+        environment: Option<crate::psec::Environment>,
+    ) -> Self {
+        Self {
+            process,
+            job,
+            output,
+            _desktop: desktop,
+            _environment: environment,
+        }
+    }
 }
 
 impl SandboxProcess {
@@ -156,15 +176,16 @@ pub fn spawn(
     );
     unsafe { CloseHandle(write) };
     let (process, job) = launched?;
-    Ok(SandboxProcess {
+    Ok(SandboxProcess::new(
         process,
         job,
-        output: Some(output),
-        _desktop: desktop,
-    })
+        Some(output),
+        Some(desktop),
+        None,
+    ))
 }
 
-fn create_output_pipe() -> io::Result<(std::fs::File, HANDLE)> {
+pub(crate) fn create_output_pipe() -> io::Result<(std::fs::File, HANDLE)> {
     let mut attributes = SECURITY_ATTRIBUTES {
         nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(u32::MAX),
         lpSecurityDescriptor: ptr::null_mut(),
@@ -355,7 +376,7 @@ fn grant_working_directory(cwd: &Path, sid: &Sid) {
     }
 }
 
-fn create_job() -> io::Result<HANDLE> {
+pub(crate) fn create_job() -> io::Result<HANDLE> {
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if job.is_null() {
         return Err(io::Error::last_os_error());
@@ -380,7 +401,11 @@ fn create_job() -> io::Result<HANDLE> {
     Ok(job)
 }
 
-fn environment_block(overrides: &[(String, String)], remove: &[String], clear: bool) -> Vec<u16> {
+pub(crate) fn environment_block(
+    overrides: &[(String, String)],
+    remove: &[String],
+    clear: bool,
+) -> Vec<u16> {
     let mut entries: Vec<(String, String)> = if clear {
         Vec::new()
     } else {
@@ -419,7 +444,7 @@ fn environment_block(overrides: &[(String, String)], remove: &[String], clear: b
     block
 }
 
-fn build_command_line(program: &str, args: &[String]) -> String {
+pub(crate) fn build_command_line(program: &str, args: &[String]) -> String {
     let mut line = quote(program);
     for arg in args {
         line.push(' ');

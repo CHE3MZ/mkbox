@@ -462,7 +462,7 @@ fn dispatch(
     #[cfg(windows)]
     if matches!(
         resolution.tier,
-        Tier::WindowsElevated | Tier::WindowsRestricted
+        Tier::WindowsElevated | Tier::WindowsRestricted | Tier::WindowsPsec
     ) {
         return spawn_windows(
             resolved, command, resolution, options, proxy_port, violations,
@@ -605,6 +605,27 @@ fn spawn_windows(
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
             env.push((key.to_owned(), url.clone()));
         }
+    }
+    if resolution.tier == Tier::WindowsPsec {
+        let proxy_url = proxy_port.map(|port| format!("http://127.0.0.1:{port}"));
+        let spec = mkbox_windows::psec::build(resolved, proxy_url.as_deref());
+        let process = mkbox_windows::psec::spawn(
+            &spec,
+            &command.program,
+            &command.args,
+            &env,
+            &command.env_remove,
+            command.clear_env,
+            &command.cwd,
+        )
+        .map_err(|error| {
+            SandboxError::Spawn(format!("could not run {}: {error}", command.program))
+        })?;
+        return Ok(SandboxedProcess {
+            resolution,
+            inner: Inner::Windows(process),
+            violations,
+        });
     }
     let (program, args) = if resolution.tier == Tier::WindowsRestricted {
         let runner = std::env::current_exe().map_err(|error| {

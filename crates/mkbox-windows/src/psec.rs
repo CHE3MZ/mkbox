@@ -6,11 +6,28 @@
 //! into that buffer. Calling the API itself is gated on a host feature this
 //! build does not assume, so [`spawn`] reports it as unsupported.
 
+use std::ffi::c_void;
 use std::io;
-use std::path::PathBuf;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr;
+use std::sync::OnceLock;
 
 use flatbuffers::{FlatBufferBuilder, VOffsetT, WIPOffset};
 use mkbox_core::{PathEntry, SandboxPolicy};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    InitializeProcThreadAttributeList, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
+};
+
+use crate::spawn::SandboxProcess;
 
 /// The `FlatBuffers` file identifier on a PSEC buffer.
 const FILE_IDENTIFIER: &str = "PSEC";
@@ -125,35 +142,240 @@ fn paths(entries: &[PathEntry]) -> Vec<String> {
         .collect()
 }
 
-/// Whether the host looks like it can run a Process Security Environment.
-///
-/// Only checks that the process model library is present; the feature that
-/// enables it is per-host.
-#[must_use]
-pub fn api_present() -> bool {
-    let root =
-        std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from);
-    root.join("System32").join("processmodel.dll").exists()
+/// The `ProcThreadAttributeSecurityEnvironment` value (`0x23` with the input flag).
+const ATTRIBUTE_SECURITY_ENVIRONMENT: usize = 0x23 | 0x0002_0000;
+
+type CreateFn = unsafe extern "system" fn(*const c_void, u32, u32, *mut HANDLE) -> i32;
+type QueryFn = unsafe extern "system" fn(*mut u64) -> i32;
+type CloseFn = unsafe extern "system" fn(HANDLE);
+
+struct Api {
+    create: CreateFn,
+    query: QueryFn,
+    close: CloseFn,
 }
 
-/// Run a program under a Process Security Environment.
+/// Whether the host exposes the process security environment exports.
+#[must_use]
+pub fn available() -> bool {
+    api().is_some()
+}
+
+/// The feature flags the host advertises, when it exposes the API.
+#[must_use]
+pub fn support_flags() -> Option<u64> {
+    let api = api()?;
+    let mut flags = 0u64;
+    // SAFETY: query matches the documented ABI and flags is a valid out-pointer.
+    let status = unsafe { (api.query)(&raw mut flags) };
+    (status >= 0).then_some(flags)
+}
+
+fn api() -> Option<&'static Api> {
+    static CACHE: OnceLock<Option<Api>> = OnceLock::new();
+    CACHE.get_or_init(load).as_ref()
+}
+
+fn load() -> Option<Api> {
+    let name: Vec<u16> = "processmodel.dll"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: name is a valid wide string; the System32-only search keeps the
+    // load to the system copy, and the module stays resident.
+    let module =
+        unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if module.is_null() {
+        return None;
+    }
+    let create = resolve(module, b"CreateProcessSecurityEnvironment\0")?;
+    let query = resolve(module, b"QueryProcessSecurityEnvironmentSupport\0")?;
+    let close = resolve(module, b"CloseProcessSecurityEnvironment\0")?;
+    // SAFETY: each pointer resolved from the named export and transmuted to the
+    // signature the header declares.
+    Some(Api {
+        create: unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateFn>(create)
+        },
+        query: unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, QueryFn>(query)
+        },
+        close: unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, CloseFn>(close)
+        },
+    })
+}
+
+fn resolve(module: HMODULE, name: &[u8]) -> Option<unsafe extern "system" fn() -> isize> {
+    // SAFETY: module is a loaded DLL and name is a null-terminated export name.
+    unsafe { GetProcAddress(module, name.as_ptr()) }
+}
+
+/// An open process security environment, closed on drop.
+pub struct Environment {
+    handle: HANDLE,
+    close: CloseFn,
+}
+
+impl std::fmt::Debug for Environment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Environment")
+            .field("handle", &self.handle)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for Environment {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            // SAFETY: close was resolved from the module that produced handle.
+            unsafe { (self.close)(self.handle) };
+        }
+    }
+}
+
+/// Create a process security environment from a PSEC buffer.
 ///
 /// # Errors
 ///
-/// Returns [`io::ErrorKind::NotFound`] when the process model library is
-/// missing, and [`io::ErrorKind::Unsupported`] when it is present but the host
-/// feature that enables the call is not. The sandbox description itself can be
-/// built with [`build`].
-pub fn spawn() -> io::Result<()> {
-    if !api_present() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "the process model library is missing",
-        ));
+/// Returns [`io::ErrorKind::Unsupported`] when the host lacks the API, and the
+/// failing HRESULT otherwise.
+pub fn create(spec: &[u8]) -> io::Result<Environment> {
+    let api = api().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the process security environment api is unavailable on this host",
+        )
+    })?;
+    let mut handle: HANDLE = ptr::null_mut();
+    let size = u32::try_from(spec.len()).unwrap_or(u32::MAX);
+    // SAFETY: spec is a valid byte buffer and handle is a valid out-pointer.
+    let status = unsafe { (api.create)(spec.as_ptr().cast(), size, 0, &raw mut handle) };
+    if status < 0 || handle.is_null() {
+        return Err(io::Error::other(format!(
+            "CreateProcessSecurityEnvironment failed: 0x{:08x}",
+            status.cast_unsigned()
+        )));
     }
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "the process security environment needs a host feature mkbox does not enable",
+    Ok(Environment {
+        handle,
+        close: api.close,
+    })
+}
+
+/// Run `program` inside a process security environment built from `spec`.
+///
+/// # Errors
+///
+/// Returns the IO error when the environment cannot be created or the process
+/// cannot be started, and [`io::ErrorKind::Unsupported`] when the host lacks the
+/// API.
+pub fn spawn(
+    spec: &[u8],
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+    env_remove: &[String],
+    clear_env: bool,
+    cwd: &Path,
+) -> io::Result<SandboxProcess> {
+    let environment = create(spec)?;
+    let job = crate::spawn::create_job()?;
+    let (output, write) = crate::spawn::create_output_pipe()?;
+
+    let command_line = crate::spawn::build_command_line(program, args);
+    let mut command: Vec<u16> = command_line
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let directory: Vec<u16> = cwd
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let block = crate::spawn::environment_block(env, env_remove, clear_env);
+
+    let mut size = 0usize;
+    // SAFETY: the sizing call uses a null list and writes only the byte count.
+    unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &raw mut size) };
+    if size == 0 {
+        unsafe { CloseHandle(write) };
+        return Err(io::Error::last_os_error());
+    }
+    let words = size.div_ceil(std::mem::size_of::<usize>());
+    let mut storage = vec![0usize; words];
+    let list = storage.as_mut_ptr().cast::<c_void>();
+    // SAFETY: storage is pointer-aligned and at least `size` bytes long.
+    let initialized = unsafe { InitializeProcThreadAttributeList(list, 1, 0, &raw mut size) };
+    if initialized == 0 {
+        let error = io::Error::last_os_error();
+        unsafe { CloseHandle(write) };
+        return Err(error);
+    }
+    // SAFETY: the list is initialized and the environment handle outlives the call.
+    let updated = unsafe {
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            ATTRIBUTE_SECURITY_ENVIRONMENT,
+            (&raw const environment.handle).cast(),
+            std::mem::size_of::<HANDLE>(),
+            ptr::null_mut(),
+            ptr::null(),
+        )
+    };
+    if updated == 0 {
+        let error = io::Error::last_os_error();
+        unsafe {
+            DeleteProcThreadAttributeList(list);
+            CloseHandle(write);
+        }
+        return Err(error);
+    }
+
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb =
+        u32::try_from(std::mem::size_of::<STARTUPINFOEXW>()).unwrap_or(u32::MAX);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    startup.StartupInfo.hStdOutput = write;
+    startup.StartupInfo.hStdError = write;
+    startup.lpAttributeList = list;
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+
+    let created = unsafe {
+        CreateProcessW(
+            ptr::null(),
+            command.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+            block.as_ptr().cast(),
+            directory.as_ptr(),
+            (&raw const startup).cast::<STARTUPINFOW>(),
+            &raw mut info,
+        )
+    };
+    unsafe {
+        DeleteProcThreadAttributeList(list);
+        CloseHandle(write);
+    }
+    if created == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    unsafe {
+        AssignProcessToJobObject(job, info.hProcess);
+        ResumeThread(info.hThread);
+        CloseHandle(info.hThread);
+    }
+    Ok(SandboxProcess::new(
+        info.hProcess,
+        job,
+        Some(output),
+        None,
+        Some(environment),
     ))
 }
 
@@ -176,6 +398,14 @@ mod tests {
     fn a_buffer_carries_the_psec_identifier() {
         let buffer = build(&SandboxPolicy::default(), None);
         assert_eq!(&buffer[4..8], b"PSEC");
+    }
+
+    #[test]
+    fn creating_without_the_api_reports_unsupported() {
+        if !super::available() {
+            let error = super::create(&[]).expect_err("the api is unavailable");
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        }
     }
 
     #[test]

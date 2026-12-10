@@ -31,7 +31,7 @@ fn an_unsandboxed_command_runs() {
 }
 
 #[test]
-fn a_tier_without_a_backend_reports_unavailable() {
+fn psec_without_support_is_rejected() {
     let command = Command {
         program: "true".to_owned(),
         args: Vec::new(),
@@ -41,18 +41,14 @@ fn a_tier_without_a_backend_reports_unavailable() {
         env_remove: Vec::new(),
         clear_env: false,
     };
-    let availability = Availability {
-        psec: true,
-        elevated_provisioned: false,
-    };
     let error = spawn(
         &SandboxPolicy::default(),
         &command,
         BackendSelection::Psec,
         Platform::Windows,
-        availability,
+        Availability::default(),
         &BackendOptions::default(),
     )
-    .expect_err("the psec backend is not implemented");
-    assert!(matches!(error, SandboxError::BackendUnavailable { .. }));
+    .expect_err("psec needs host support");
+    assert!(matches!(error, SandboxError::BackendRejected(_)));
 }
