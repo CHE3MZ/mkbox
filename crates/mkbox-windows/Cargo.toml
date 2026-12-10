@@ -8,11 +8,15 @@ repository.workspace = true
 description = "Windows backend for mkbox: restricted token, elevated account, and PSEC."
 
 [target.'cfg(windows)'.dependencies]
+base64 = "0.22"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
   "Win32_Security",
   "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_System_JobObjects",
+  "Win32_System_Registry",
   "Win32_System_StationsAndDesktops",
   "Win32_System_Threading",
 ] }

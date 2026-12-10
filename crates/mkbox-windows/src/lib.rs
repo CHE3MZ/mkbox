@@ -5,11 +5,19 @@
 //! Windows security APIs it calls are unsafe.
 
 #[cfg(windows)]
+mod credentials;
+#[cfg(windows)]
 mod desktop;
+#[cfg(windows)]
+mod spawn;
 #[cfg(windows)]
 mod token;
 
 #[cfg(windows)]
+pub use credentials::SandboxCredentials;
+#[cfg(windows)]
 pub use desktop::PrivateDesktop;
+#[cfg(windows)]
+pub use spawn::run_as_sandbox;
 #[cfg(windows)]
 pub use token::RestrictedToken;
