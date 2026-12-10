@@ -5,8 +5,8 @@ use std::process::{Child, ExitStatus};
 use std::sync::{Arc, Mutex};
 
 use mkbox_core::{
-    Availability, BackendOptions, BackendSelection, Command, Platform, Resolution, Result,
-    SandboxError, SandboxPolicy, Tier, Violation, resolve,
+    Availability, BackendOptions, BackendSelection, Command, NetworkPolicy, Platform, Resolution,
+    Result, SandboxError, SandboxPolicy, Tier, Violation, resolve,
 };
 
 /// A spawned sandboxed process.
@@ -220,37 +220,99 @@ pub fn spawn(
 ) -> Result<SandboxedProcess> {
     let resolution = resolve(selection, platform, availability, policy)?;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
-        if resolution.tier == Tier::LinuxBwrap {
-            return spawn_linux(policy, command, resolution, options);
-        }
+        let context = mkbox_core::ResolveContext::new(command.cwd.clone());
+        let resolved = mkbox_core::resolve_policy(policy, &context)?;
+        let violations = Arc::new(Mutex::new(Vec::new()));
+        let range = Some(options.windows.proxy_port_range);
+        let proxy_port = start_proxy(&resolved.network, &violations, command.id.clone(), range)
+            .map_err(|error| {
+                SandboxError::Spawn(format!("could not start the network proxy: {error}"))
+            })?;
+        dispatch(
+            &resolved, command, resolution, options, proxy_port, violations,
+        )
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        if resolution.tier == Tier::MacosSeatbelt {
-            return spawn_macos(policy, command, resolution, options);
-        }
+        let _ = (policy, command, options);
+        Err(SandboxError::BackendUnavailable {
+            backend: format!("{:?}", resolution.tier),
+            reason: format!(
+                "not implemented on this platform yet (cannot run {})",
+                command.program
+            ),
+        })
+    }
+}
+
+/// A network proxy shared by the commands in a session.
+///
+/// Building a session starts the proxy once, so repeated commands against the
+/// same network policy do not each pay for a new listener.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[derive(Debug)]
+pub struct Session {
+    port: Option<u16>,
+    violations: Arc<Mutex<Vec<Violation>>>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+impl Session {
+    /// Start the session's proxy for `network`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the IO error when the proxy cannot bind.
+    pub fn new(network: &NetworkPolicy) -> io::Result<Self> {
+        let violations = Arc::new(Mutex::new(Vec::new()));
+        let port = start_proxy(network, &violations, None, None)?;
+        Ok(Self { port, violations })
     }
 
-    #[cfg(windows)]
-    {
-        if matches!(
-            resolution.tier,
-            Tier::WindowsElevated | Tier::WindowsRestricted
-        ) {
-            return spawn_windows(policy, command, resolution, options);
-        }
+    /// The loopback port the proxy listens on, if the network allows a domain.
+    #[must_use]
+    pub fn proxy_port(&self) -> Option<u16> {
+        self.port
     }
 
-    Err(SandboxError::BackendUnavailable {
-        backend: format!("{:?}", resolution.tier),
-        reason: format!(
-            "not implemented on this platform yet (cannot run {})",
-            command.program
-        ),
-    })
+    /// The refusals this session's proxy has recorded so far.
+    #[must_use]
+    pub fn violations(&self) -> Vec<Violation> {
+        self.violations
+            .lock()
+            .map(|list| list.clone())
+            .unwrap_or_default()
+    }
+
+    /// Spawn a command against this session's proxy.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`spawn`].
+    pub fn spawn(
+        &self,
+        policy: &SandboxPolicy,
+        command: &Command,
+        selection: BackendSelection,
+        platform: Platform,
+        availability: Availability,
+        options: &BackendOptions,
+    ) -> Result<SandboxedProcess> {
+        let resolution = resolve(selection, platform, availability, policy)?;
+        let context = mkbox_core::ResolveContext::new(command.cwd.clone());
+        let resolved = mkbox_core::resolve_policy(policy, &context)?;
+        dispatch(
+            &resolved,
+            command,
+            resolution,
+            options,
+            self.port,
+            Arc::clone(&self.violations),
+        )
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -279,25 +341,96 @@ fn reason_label(reason: mkbox_net::DenyReason) -> &'static str {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn spawn_linux(
-    policy: &SandboxPolicy,
+/// Start a proxy for a network policy, when it allows any domain.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn start_proxy(
+    network: &NetworkPolicy,
+    violations: &Arc<Mutex<Vec<Violation>>>,
+    id: Option<String>,
+    range: Option<(u16, u16)>,
+) -> io::Result<Option<u16>> {
+    if network.allowed_domains.is_empty() {
+        return Ok(None);
+    }
+    let policy = mkbox_net::ProxyPolicy::new(network.clone())
+        .with_violations(violation_sink(violations, id));
+
+    #[cfg(windows)]
+    {
+        let range = range.unwrap_or((60080, 60089));
+        if range.0 > range.1 || range.1 - range.0 > 64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the proxy port range must be ordered and at most 64 wide",
+            ));
+        }
+        mkbox_net::Proxy::spawn_in_range(policy, range).map(Some)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = range;
+        mkbox_net::Proxy::spawn_loopback(policy).map(Some)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn dispatch(
+    resolved: &SandboxPolicy,
     command: &Command,
     resolution: Resolution,
     options: &BackendOptions,
+    proxy_port: Option<u16>,
+    violations: Arc<Mutex<Vec<Violation>>>,
 ) -> Result<SandboxedProcess> {
-    let context = mkbox_core::ResolveContext::new(command.cwd.clone());
-    let resolved = mkbox_core::resolve_policy(policy, &context)?;
+    #[cfg(target_os = "linux")]
+    if resolution.tier == Tier::LinuxBwrap {
+        return spawn_linux(
+            resolved, command, resolution, options, proxy_port, violations,
+        );
+    }
 
-    let violations = Arc::new(Mutex::new(Vec::new()));
-    let bridge = if resolved.network.allowed_domains.is_empty() {
-        None
-    } else {
-        let policy = mkbox_net::ProxyPolicy::new(resolved.network.clone())
-            .with_violations(violation_sink(&violations, command.id.clone()));
-        Some(start_bridge(policy).map_err(|error| {
+    #[cfg(target_os = "macos")]
+    if resolution.tier == Tier::MacosSeatbelt {
+        return spawn_macos(
+            resolved, command, resolution, options, proxy_port, violations,
+        );
+    }
+
+    #[cfg(windows)]
+    if matches!(
+        resolution.tier,
+        Tier::WindowsElevated | Tier::WindowsRestricted
+    ) {
+        return spawn_windows(
+            resolved, command, resolution, options, proxy_port, violations,
+        );
+    }
+
+    let _ = (resolved, options, proxy_port, violations);
+    Err(SandboxError::BackendUnavailable {
+        backend: format!("{:?}", resolution.tier),
+        reason: format!(
+            "not implemented on this platform yet (cannot run {})",
+            command.program
+        ),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_linux(
+    resolved: &SandboxPolicy,
+    command: &Command,
+    resolution: Resolution,
+    options: &BackendOptions,
+    proxy_port: Option<u16>,
+    violations: Arc<Mutex<Vec<Violation>>>,
+) -> Result<SandboxedProcess> {
+    let bridge = match proxy_port {
+        Some(port) => Some(start_bridge(port).map_err(|error| {
             SandboxError::Spawn(format!("could not start the network bridge: {error}"))
-        })?)
+        })?),
+        None => None,
     };
     let proxy = bridge.as_ref().map(|bridge| mkbox_linux::ProxySocket {
         host_path: bridge.socket.clone(),
@@ -313,7 +446,7 @@ fn spawn_linux(
         apply_helper: mkbox_linux::locate_apply_helper(),
         proxy,
     };
-    let prepared = mkbox_linux::prepare(&resolved, command, &bwrap)?;
+    let prepared = mkbox_linux::prepare(resolved, command, &bwrap)?;
     let mut process = spawn_prepared(&prepared, &command.cwd, resolution)?;
     process.bridge = bridge;
     process.violations = violations;
@@ -340,15 +473,13 @@ impl Drop for NetworkBridge {
 }
 
 #[cfg(target_os = "linux")]
-fn start_bridge(policy: mkbox_net::ProxyPolicy) -> io::Result<NetworkBridge> {
+fn start_bridge(host_port: u16) -> io::Result<NetworkBridge> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
     let dir = std::env::temp_dir().join(format!("mkbox-proxy-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     let socket = dir.join("proxy.sock");
-
-    let host_port = mkbox_net::Proxy::spawn_loopback(policy)?;
 
     let socat = std::process::Command::new("socat")
         .arg(format!("UNIX-LISTEN:{},fork,reuseaddr", socket.display()))
@@ -381,24 +512,14 @@ fn start_bridge(policy: mkbox_net::ProxyPolicy) -> io::Result<NetworkBridge> {
 
 #[cfg(target_os = "macos")]
 fn spawn_macos(
-    policy: &SandboxPolicy,
+    resolved: &SandboxPolicy,
     command: &Command,
     resolution: Resolution,
     options: &BackendOptions,
+    proxy_port: Option<u16>,
+    violations: Arc<Mutex<Vec<Violation>>>,
 ) -> Result<SandboxedProcess> {
-    let context = mkbox_core::ResolveContext::new(command.cwd.clone());
-    let resolved = mkbox_core::resolve_policy(policy, &context)?;
-    let violations = Arc::new(Mutex::new(Vec::new()));
-    let proxy_port = if resolved.network.allowed_domains.is_empty() {
-        None
-    } else {
-        let policy = mkbox_net::ProxyPolicy::new(resolved.network.clone())
-            .with_violations(violation_sink(&violations, command.id.clone()));
-        Some(mkbox_net::Proxy::spawn_loopback(policy).map_err(|error| {
-            SandboxError::Spawn(format!("could not start the network proxy: {error}"))
-        })?)
-    };
-    let prepared = mkbox_macos::prepare(&resolved, command, proxy_port, &options.macos)?;
+    let prepared = mkbox_macos::prepare(resolved, command, proxy_port, &options.macos)?;
     let mut process = spawn_prepared(&prepared, &command.cwd, resolution)?;
     process.violations = violations;
     Ok(process)
@@ -406,31 +527,14 @@ fn spawn_macos(
 
 #[cfg(windows)]
 fn spawn_windows(
-    policy: &SandboxPolicy,
+    resolved: &SandboxPolicy,
     command: &Command,
     resolution: Resolution,
     options: &BackendOptions,
+    proxy_port: Option<u16>,
+    violations: Arc<Mutex<Vec<Violation>>>,
 ) -> Result<SandboxedProcess> {
-    let context = mkbox_core::ResolveContext::new(command.cwd.clone());
-    let resolved = mkbox_core::resolve_policy(policy, &context)?;
-    let port_range = options.windows.proxy_port_range;
-    if port_range.0 > port_range.1 || port_range.1 - port_range.0 > 64 {
-        return Err(SandboxError::InvalidPolicy(format!(
-            "the proxy port range must be ordered and at most 64 wide: {port_range:?}"
-        )));
-    }
-    let violations = Arc::new(Mutex::new(Vec::new()));
-    let proxy_port = if resolved.network.allowed_domains.is_empty() {
-        None
-    } else {
-        let policy = mkbox_net::ProxyPolicy::new(resolved.network.clone())
-            .with_violations(violation_sink(&violations, command.id.clone()));
-        Some(
-            mkbox_net::Proxy::spawn_in_range(policy, port_range).map_err(|error| {
-                SandboxError::Spawn(format!("could not start the network proxy: {error}"))
-            })?,
-        )
-    };
+    let _ = options;
     let mut env = command.env.clone();
     if let Some(port) = proxy_port {
         let url = format!("http://127.0.0.1:{port}");
