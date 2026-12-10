@@ -8,9 +8,9 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, REVOKE_ACCESS,
-    SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
-    TRUSTEE_W,
+    ConvertSidToStringSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
+    REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
+    TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, CONTAINER_INHERIT_ACE, CopySid, DACL_SECURITY_INFORMATION, EqualSid,
@@ -118,6 +118,25 @@ impl Sid {
 
     fn as_ptr(&self) -> PSID {
         self.0.as_ptr().cast_mut().cast()
+    }
+
+    /// The SID in string form, like `S-1-5-21-`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last operating system error when the SID cannot be written.
+    pub fn to_string(&self) -> io::Result<String> {
+        let mut text: *mut u16 = ptr::null_mut();
+        if unsafe { ConvertSidToStringSidW(self.as_ptr(), &raw mut text) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut length = 0;
+        while unsafe { *text.add(length) } != 0 {
+            length += 1;
+        }
+        let value = unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(text, length)) };
+        unsafe { LocalFree(text as HLOCAL) };
+        Ok(value)
     }
 }
 

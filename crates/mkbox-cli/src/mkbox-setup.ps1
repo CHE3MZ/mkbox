@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('install', 'uninstall')]
-    [string]$Action
+    [string]$Action,
+    [string]$MkboxExe = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -73,6 +74,18 @@ function Uninstall-Sandbox {
 Assert-Administrator
 
 switch ($Action) {
-    'install' { Install-Sandbox }
-    'uninstall' { Uninstall-Sandbox }
+    'install' {
+        Install-Sandbox
+        if ($MkboxExe) {
+            & $MkboxExe --fence install
+            if ($LASTEXITCODE -ne 0) { throw "mkbox: egress fence install failed ($LASTEXITCODE)." }
+        }
+    }
+    'uninstall' {
+        if ($MkboxExe) {
+            & $MkboxExe --fence uninstall
+            if ($LASTEXITCODE -ne 0) { throw "mkbox: egress fence uninstall failed ($LASTEXITCODE)." }
+        }
+        Uninstall-Sandbox
+    }
 }

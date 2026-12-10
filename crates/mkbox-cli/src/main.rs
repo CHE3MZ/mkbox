@@ -106,6 +106,10 @@ struct Cli {
     #[arg(short = 'I', long)]
     init: bool,
 
+    /// Internal: install or remove the Windows egress fence.
+    #[arg(long, value_enum, hide = true)]
+    fence: Option<SetupAction>,
+
     /// The command to run.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     command: Vec<String>,
@@ -146,6 +150,7 @@ enum SetupAction {
 enum Action {
     Health,
     Setup(SetupAction),
+    Fence(SetupAction),
     Init,
 }
 
@@ -180,6 +185,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     match selected_action(cli)? {
         Some(Action::Health) => health(cli),
         Some(Action::Setup(action)) => setup(action),
+        Some(Action::Fence(action)) => fence(action),
         Some(Action::Init) => init(cli),
         None => run_command(cli),
     }
@@ -191,6 +197,7 @@ fn selected_action(cli: &Cli) -> Result<Option<Action>, CliError> {
     for (enabled, action) in [
         (cli.health, Some(Action::Health)),
         (setup.is_some(), setup),
+        (cli.fence.is_some(), cli.fence.map(Action::Fence)),
         (cli.init, Some(Action::Init)),
     ] {
         if enabled {
@@ -265,6 +272,22 @@ fn setup(_action: SetupAction) -> Result<(), CliError> {
 }
 
 #[cfg(windows)]
+fn fence(action: SetupAction) -> Result<(), CliError> {
+    let result = match action {
+        SetupAction::Install => mkbox::install_fence(false),
+        SetupAction::Uninstall => mkbox::uninstall_fence().map(|_| ()),
+    };
+    result.map_err(|error| CliError::Setup(format!("could not update the egress fence: {error}")))
+}
+
+#[cfg(not(windows))]
+#[allow(clippy::unnecessary_wraps)]
+fn fence(_action: SetupAction) -> Result<(), CliError> {
+    println!("nothing to set up on this platform");
+    Ok(())
+}
+
+#[cfg(windows)]
 fn run_windows_setup(action: SetupAction) -> Result<(), CliError> {
     let directory = std::env::var_os("LOCALAPPDATA")
         .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
@@ -281,9 +304,13 @@ fn run_windows_setup(action: SetupAction) -> Result<(), CliError> {
         SetupAction::Install => "install",
         SetupAction::Uninstall => "uninstall",
     };
+    let exe = std::env::current_exe().map_err(|error| {
+        CliError::Setup(format!("could not find the mkbox executable: {error}"))
+    })?;
     let command = format!(
-        "Start-Process -FilePath powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}','{action_name}'",
-        script.display()
+        "Start-Process -FilePath powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}','{action_name}','-MkboxExe','{}'",
+        script.display(),
+        exe.display()
     );
     let status = std::process::Command::new("powershell")
         .args([

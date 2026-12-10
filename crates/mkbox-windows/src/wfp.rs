@@ -101,6 +101,18 @@ pub fn install(sid: &str, port_range: (u16, u16), allow_loopback: bool) -> io::R
     })
 }
 
+/// Install the fence for the provisioned sandbox account.
+///
+/// # Errors
+///
+/// Returns the error from reading the account, resolving its SID, or
+/// [`install`].
+pub fn install_for_account(port_range: (u16, u16), allow_loopback: bool) -> io::Result<()> {
+    let credentials = crate::credentials::read()?;
+    let sid = crate::acl::Sid::from_account(&credentials.user)?;
+    install(&sid.to_string()?, port_range, allow_loopback)
+}
+
 /// Remove the fence and its sublayer.
 ///
 /// # Errors

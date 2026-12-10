@@ -17,3 +17,5 @@ pub use mkbox_core::{
     VERSION, resolve, resolve_filesystem, resolve_policy,
 };
 pub use run::{SandboxedProcess, availability, spawn};
+#[cfg(windows)]
+pub use run::{install_fence, uninstall_fence};

@@ -106,6 +106,30 @@ pub fn availability() -> Availability {
     }
 }
 
+/// Install the Windows egress fence for the provisioned account.
+///
+/// # Errors
+///
+/// Returns the IO error when the account is missing or the fence cannot be
+/// installed.
+#[cfg(windows)]
+pub fn install_fence(allow_loopback: bool) -> io::Result<()> {
+    mkbox_windows::wfp::install_for_account(
+        mkbox_windows::wfp::DEFAULT_PROXY_PORT_RANGE,
+        allow_loopback,
+    )
+}
+
+/// Remove the Windows egress fence.
+///
+/// # Errors
+///
+/// Returns the IO error when the fence cannot be removed.
+#[cfg(windows)]
+pub fn uninstall_fence() -> io::Result<usize> {
+    mkbox_windows::wfp::uninstall()
+}
+
 /// Spawn `command` under `policy`.
 ///
 /// `selection` picks the backend, `platform` is the OS to target, and
