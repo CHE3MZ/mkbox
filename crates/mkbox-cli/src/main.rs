@@ -2,9 +2,10 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use clap::{Parser, ValueEnum};
-use mkbox::{BackendSelection, Command, Config, Platform, resolve};
+use mkbox::{Availability, BackendSelection, Command, Config, Platform, WindowsTier, resolve};
 
 /// The config mkbox writes when asked to create a new one.
 const DEFAULT_CONFIG: &str = r#"version: 1
@@ -181,6 +182,8 @@ enum CliError {
     Setup(String),
     #[error("could not wait for the sandboxed process: {source}")]
     Wait { source: std::io::Error },
+    #[error("the command timed out after {0} seconds")]
+    Timeout(u64),
     #[error("the command exited with {0}")]
     Exit(std::process::ExitStatus),
 }
@@ -233,7 +236,7 @@ fn health(cli: &Cli) -> Result<(), CliError> {
     let policy = config.policy(cli.profile.as_deref())?;
     let selection = selection(cli, &config);
     let platform = Platform::current();
-    let availability = mkbox::availability();
+    let availability = availability(&config);
     let resolution = resolve(selection, platform, availability, &policy)?;
 
     if cli.json {
@@ -388,31 +391,75 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
     let policy = config.policy(cli.profile.as_deref())?;
     let selection = selection(cli, &config);
     let platform = Platform::current();
-    let availability = mkbox::availability();
+    let availability = availability(&config);
 
     let (program, args) = cli
         .command
         .split_first()
         .ok_or_else(|| CliError::Usage("no command given".to_owned()))?;
+    let directory = cli
+        .dir
+        .clone()
+        .unwrap_or_else(|| config.process.workdir.clone());
     let command = Command {
         program: program.clone(),
         args: args.to_vec(),
-        cwd: absolute_dir(cli.dir.as_deref()),
+        cwd: absolute_dir(Some(&directory)),
     };
+
+    let timeout = cli.timeout.unwrap_or(config.process.timeout_seconds);
 
     if cli.verbose {
         eprintln!(
-            "mkbox: platform={platform:?} selection={selection:?} program={program} timeout={:?}",
-            cli.timeout
+            "mkbox: platform={platform:?} selection={selection:?} program={program} timeout={timeout}"
         );
     }
 
     let mut process = mkbox::spawn(&policy, &command, selection, platform, availability)?;
-    let status = process.wait().map_err(|source| CliError::Wait { source })?;
+    let status = wait_with_timeout(&mut process, timeout)?;
     if status.success() {
         Ok(())
     } else {
         Err(CliError::Exit(status))
+    }
+}
+
+fn availability(config: &Config) -> Availability {
+    let base = mkbox::availability();
+    match config.windows.tier {
+        WindowsTier::Auto => base,
+        WindowsTier::Elevated => Availability {
+            psec: false,
+            elevated_provisioned: true,
+        },
+        WindowsTier::Restricted => Availability {
+            psec: false,
+            elevated_provisioned: false,
+        },
+    }
+}
+
+fn wait_with_timeout(
+    process: &mut mkbox::SandboxedProcess,
+    seconds: u64,
+) -> Result<std::process::ExitStatus, CliError> {
+    if seconds == 0 {
+        return process.wait().map_err(|source| CliError::Wait { source });
+    }
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if let Some(status) = process
+            .try_wait()
+            .map_err(|source| CliError::Wait { source })?
+        {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = process.kill();
+            let _ = process.wait();
+            return Err(CliError::Timeout(seconds));
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 

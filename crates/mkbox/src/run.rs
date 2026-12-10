@@ -63,6 +63,19 @@ impl SandboxedProcess {
         }
     }
 
+    /// Check whether the process has exited, without blocking.
+    ///
+    /// # Errors
+    ///
+    /// Returns the IO error from checking.
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match &mut self.inner {
+            Inner::Child(child) => child.try_wait(),
+            #[cfg(windows)]
+            Inner::Windows(process) => process.try_wait(),
+        }
+    }
+
     /// Wait for the process to exit.
     ///
     /// # Errors

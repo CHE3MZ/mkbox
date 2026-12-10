@@ -8,7 +8,7 @@ use std::process::ExitStatus;
 use std::ptr;
 
 use mkbox_core::FilesystemPolicy;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -57,6 +57,26 @@ impl SandboxProcess {
             return Err(io::Error::last_os_error());
         }
         Ok(ExitStatus::from_raw(code))
+    }
+
+    /// Check whether the process has exited, without blocking.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last operating system error when the exit code cannot be
+    /// read.
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match unsafe { WaitForSingleObject(self.process, 0) } {
+            WAIT_TIMEOUT => Ok(None),
+            WAIT_OBJECT_0 => {
+                let mut code = 0u32;
+                if unsafe { GetExitCodeProcess(self.process, &raw mut code) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(Some(ExitStatus::from_raw(code)))
+            }
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 
     /// Kill the process and everything it started.
