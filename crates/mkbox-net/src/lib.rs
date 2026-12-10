@@ -30,11 +30,37 @@ pub enum Decision {
     Deny(DenyReason),
 }
 
+/// A host-provided decision for a destination no static rule covers.
+///
+/// The host answers per request, which is what an interactive approval asks.
+/// Returning [`Decision::Allow`] opens the connection.
+pub type Decider = Arc<dyn Fn(&str, u16) -> Decision + Send + Sync>;
+
+/// A host callback told about every refused destination.
+///
+/// The host can tag the event with the command it belongs to, which is how a
+/// violation maps back to a specific call.
+pub type ViolationSink = Arc<dyn Fn(&str, u16, DenyReason) + Send + Sync>;
+
 /// A network policy with the address guard built from it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProxyPolicy {
     network: NetworkPolicy,
     allow_loopback: bool,
+    decider: Option<Decider>,
+    violations: Option<ViolationSink>,
+}
+
+impl std::fmt::Debug for ProxyPolicy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProxyPolicy")
+            .field("network", &self.network)
+            .field("allow_loopback", &self.allow_loopback)
+            .field("has_decider", &self.decider.is_some())
+            .field("has_violations", &self.violations.is_some())
+            .finish()
+    }
 }
 
 impl ProxyPolicy {
@@ -44,15 +70,43 @@ impl ProxyPolicy {
         Self {
             allow_loopback: network.allow_local_binding,
             network,
+            decider: None,
+            violations: None,
         }
+    }
+
+    /// Attach a decider asked about destinations no static rule allows or
+    /// denies.
+    #[must_use]
+    pub fn with_decider(mut self, decider: Decider) -> Self {
+        self.decider = Some(decider);
+        self
+    }
+
+    /// Attach a sink told about every refused destination.
+    #[must_use]
+    pub fn with_violations(mut self, sink: ViolationSink) -> Self {
+        self.violations = Some(sink);
+        self
     }
 
     /// Decide whether `host` on `port` may be reached.
     ///
-    /// The deny list is checked first, then the allow list, and anything else
-    /// is refused.
+    /// The deny list is checked first, then the allow list. Anything left is
+    /// offered to the decider, and refused when there is none. A refusal is
+    /// reported to the violation sink.
     #[must_use]
     pub fn decide(&self, host: &str, port: u16) -> Decision {
+        let decision = self.classify(host, port);
+        if let Decision::Deny(reason) = decision
+            && let Some(sink) = &self.violations
+        {
+            sink(host, port, reason);
+        }
+        decision
+    }
+
+    fn classify(&self, host: &str, port: u16) -> Decision {
         if self
             .network
             .denied_domains
@@ -69,7 +123,10 @@ impl ProxyPolicy {
         {
             return Decision::Allow;
         }
-        Decision::Deny(DenyReason::NotAllowed)
+        match &self.decider {
+            Some(decider) => decider(host, port),
+            None => Decision::Deny(DenyReason::NotAllowed),
+        }
     }
 
     /// Whether the sandbox may dial `address`.
@@ -437,6 +494,47 @@ mod tests {
             allow_unix_sockets: Vec::new(),
             deny_resolved_addresses: Vec::new(),
         })
+    }
+
+    #[test]
+    fn a_decider_answers_for_unlisted_hosts() {
+        let policy =
+            policy(&[], &[], false).with_decider(std::sync::Arc::new(|host: &str, _port: u16| {
+                if host == "approved.example" {
+                    Decision::Allow
+                } else {
+                    Decision::Deny(DenyReason::NotAllowed)
+                }
+            }));
+        assert_eq!(policy.decide("approved.example", 443), Decision::Allow);
+        assert_eq!(
+            policy.decide("other.example", 443),
+            Decision::Deny(DenyReason::NotAllowed)
+        );
+    }
+
+    #[test]
+    fn a_refusal_is_reported_to_the_sink() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = std::sync::Arc::clone(&seen);
+        let policy = policy(&["allowed.example"], &[], false).with_violations(std::sync::Arc::new(
+            move |host: &str, port: u16, reason| {
+                recorder
+                    .lock()
+                    .expect("lock")
+                    .push((host.to_owned(), port, reason));
+            },
+        ));
+        assert_eq!(policy.decide("allowed.example", 443), Decision::Allow);
+        assert_eq!(
+            policy.decide("blocked.example", 80),
+            Decision::Deny(DenyReason::NotAllowed)
+        );
+        let events = seen.lock().expect("lock");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "blocked.example");
+        assert_eq!(events[0].1, 80);
+        assert_eq!(events[0].2, DenyReason::NotAllowed);
     }
 
     #[test]
