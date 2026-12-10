@@ -435,13 +435,39 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
         availability,
         &options,
     )?;
+    let readers = forward_streams(&mut process);
     let status = wait_with_timeout(&mut process, timeout)?;
+    for reader in readers {
+        let _ = reader.join();
+    }
     report_violations(&process.violations(), config.violations.on)?;
     if status.success() {
         Ok(())
     } else {
         Err(CliError::Exit(status))
     }
+}
+
+/// Copy the sandboxed process's output to this process's own streams.
+///
+/// Backends that hand back piped output get a reader thread each; the Windows
+/// account path has no pipes, so this returns nothing there.
+fn forward_streams(process: &mut mkbox::SandboxedProcess) -> Vec<std::thread::JoinHandle<()>> {
+    let Some(child) = process.child() else {
+        return Vec::new();
+    };
+    let mut readers = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        readers.push(std::thread::spawn(move || {
+            let _ = std::io::copy(&mut stdout, &mut std::io::stdout());
+        }));
+    }
+    if let Some(mut stderr) = child.stderr.take() {
+        readers.push(std::thread::spawn(move || {
+            let _ = std::io::copy(&mut stderr, &mut std::io::stderr());
+        }));
+    }
+    readers
 }
 
 fn report_violations(violations: &[mkbox::Violation], on: ViolationAction) -> Result<(), CliError> {

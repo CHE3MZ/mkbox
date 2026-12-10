@@ -466,6 +466,10 @@ fn spawn_prepared(
         command.env_remove(name);
     }
     command.envs(prepared.env.iter().map(|(key, value)| (key, value)));
+    command
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     let child = command.spawn().map_err(|error| {
         SandboxError::Spawn(format!(
             "could not run {}: {error}",
