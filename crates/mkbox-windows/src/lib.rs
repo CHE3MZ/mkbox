@@ -17,6 +17,8 @@ mod probe;
 #[cfg(windows)]
 pub mod psec;
 #[cfg(windows)]
+mod setup;
+#[cfg(windows)]
 mod spawn;
 #[cfg(windows)]
 mod token;
@@ -31,6 +33,8 @@ pub use credentials::SandboxCredentials;
 pub use desktop::PrivateDesktop;
 #[cfg(windows)]
 pub use probe::availability;
+#[cfg(windows)]
+pub use setup::{SetupAction, setup};
 #[cfg(windows)]
 pub use spawn::{SandboxProcess, run_as_sandbox, run_restricted_child, spawn};
 #[cfg(windows)]

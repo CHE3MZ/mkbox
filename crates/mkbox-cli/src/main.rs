@@ -55,10 +55,6 @@ const DEFAULT_CONFIG_NAME: &str = "mkbox.yml";
 /// The config file names mkbox looks for, in priority order.
 const CONFIG_CANDIDATES: [&str; 4] = ["mkbox.yml", "mkbox.yaml", ".mkbox.yml", ".mkbox.yaml"];
 
-/// The setup script bundled into the CLI.
-#[cfg(windows)]
-const WINDOWS_SETUP_SCRIPT: &str = include_str!("mkbox-setup.ps1");
-
 /// Run commands in a sandbox.
 #[derive(Debug, Parser)]
 #[command(name = "mkbox", version, about = "Run commands in a sandbox")]
@@ -282,7 +278,11 @@ fn health(cli: &Cli) -> Result<(), CliError> {
 
 #[cfg(windows)]
 fn setup(action: SetupAction) -> Result<(), CliError> {
-    run_windows_setup(action)
+    let action = match action {
+        SetupAction::Install => mkbox::SetupAction::Install,
+        SetupAction::Uninstall => mkbox::SetupAction::Uninstall,
+    };
+    mkbox::setup(action).map_err(|error| CliError::Setup(format!("setup failed: {error}")))
 }
 
 #[cfg(not(windows))]
@@ -335,50 +335,6 @@ fn runner(_cli: &Cli) -> Result<(), CliError> {
     Err(CliError::Usage(
         "the runner mode is windows only".to_owned(),
     ))
-}
-
-#[cfg(windows)]
-fn run_windows_setup(action: SetupAction) -> Result<(), CliError> {
-    let directory = std::env::var_os("LOCALAPPDATA")
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
-        .join("mkbox");
-    std::fs::create_dir_all(&directory).map_err(|error| {
-        CliError::Setup(format!("could not create {}: {error}", directory.display()))
-    })?;
-    let script = directory.join("mkbox-setup.ps1");
-    std::fs::write(&script, WINDOWS_SETUP_SCRIPT).map_err(|error| {
-        CliError::Setup(format!("could not write {}: {error}", script.display()))
-    })?;
-
-    let action_name = match action {
-        SetupAction::Install => "install",
-        SetupAction::Uninstall => "uninstall",
-    };
-    let exe = std::env::current_exe().map_err(|error| {
-        CliError::Setup(format!("could not find the mkbox executable: {error}"))
-    })?;
-    let command = format!(
-        "Start-Process -FilePath powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}','{action_name}','-MkboxExe','{}'",
-        script.display(),
-        exe.display()
-    );
-    let status = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &command,
-        ])
-        .status()
-        .map_err(|error| CliError::Setup(format!("could not start the setup script: {error}")))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(CliError::Setup(format!(
-            "the setup script exited with {status}"
-        )))
-    }
 }
 
 fn init(cli: &Cli) -> Result<(), CliError> {
@@ -715,12 +671,6 @@ mod tests {
     fn setup_does_nothing_off_windows() {
         assert!(run(&parse(&["mkbox", "--setup"])).is_ok());
         assert!(run(&parse(&["mkbox", "--setup", "uninstall"])).is_ok());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_setup_script_is_bundled() {
-        assert!(super::WINDOWS_SETUP_SCRIPT.contains("mkbox-sandbox"));
     }
 
     #[test]
