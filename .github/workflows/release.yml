@@ -267,3 +267,73 @@ jobs:
             args+=(-f sha="$sha_file")
           fi
           gh api "${args[@]}"
+
+  scoop-test:
+    name: scoop test
+    needs: [validate, release]
+    runs-on: windows-latest
+    env:
+      SCOOP_ALLOW_ADMIN_INSTALL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: dist
+          merge-multiple: true
+      - name: Generate the manifest
+        shell: bash
+        run: sh scripts/release/scoop.sh "$GITHUB_REF_NAME" dist "$RUNNER_TEMP/mkbox.json"
+      - name: Validate the manifest against the Scoop schema
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json' -OutFile "$env:RUNNER_TEMP/scoop.schema.json"
+          $json = Get-Content "$env:RUNNER_TEMP/mkbox.json" -Raw
+          if (-not (Test-Json -Json $json -SchemaFile "$env:RUNNER_TEMP/scoop.schema.json")) {
+            throw 'the manifest does not match the Scoop schema'
+          }
+      - name: Install the manifest with Scoop and run it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-Expression "& {$(Invoke-RestMethod https://get.scoop.sh)} -RunAsAdmin"
+          $env:Path = "$env:USERPROFILE\scoop\shims;$env:Path"
+          scoop install "$env:RUNNER_TEMP\mkbox.json"
+          & "$env:USERPROFILE\scoop\apps\mkbox\current\mkbox.exe" --version
+
+  scoop:
+    name: scoop
+    needs: [validate, release, scoop-test]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: artifacts-*
+          path: dist
+          merge-multiple: true
+      - name: Generate the manifest
+        shell: bash
+        run: sh scripts/release/scoop.sh "$GITHUB_REF_NAME" dist "$RUNNER_TEMP/mkbox.json"
+      - name: Update the Scoop bucket
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          bucket="CHE3MZ/scoop-tools"
+          manifest_path="mkbox.json"
+          manifest="$RUNNER_TEMP/mkbox.json"
+          content=$(base64 -w0 "$manifest")
+          sha_file=$(gh api "repos/$bucket/contents/$manifest_path" --jq .sha 2>/dev/null || true)
+          args=(-X PUT "repos/$bucket/contents/$manifest_path" -f message="mkbox $version" -f content="$content")
+          if [ -n "$sha_file" ]; then
+            args+=(-f sha="$sha_file")
+          fi
+          gh api "${args[@]}"
