@@ -1,0 +1,76 @@
+name: Feature tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: feature-test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  linux:
+    name: feature (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: nextest@0.9.152
+      - name: install sandbox dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap socat curl
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: cargo build --all-targets --all-features
+      - run: cargo nextest run --all-targets --all-features
+      - run: cargo test -p mkbox-cli --test feature_unix -- --ignored
+
+  macos:
+    name: feature (macos)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: nextest@0.9.152
+      - run: cargo build --all-targets --all-features
+      - run: cargo nextest run --all-targets --all-features
+      - run: cargo test -p mkbox-cli --test feature_unix -- --ignored
+
+  windows:
+    name: feature (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: nextest@0.9.152
+      - run: cargo build --all-targets --all-features
+      - run: cargo nextest run --all-targets --all-features
+      - name: provision the sandbox account and fence
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File crates/mkbox-windows/src/mkbox-setup.ps1 install -MkboxExe "$env:GITHUB_WORKSPACE\target\debug\mkbox.exe"
+      - name: account feature checks
+        run: cargo test -p mkbox-cli --test feature_windows -- --ignored
+      - name: restricted runner
+        run: cargo test -p mkbox-cli --test restricted_runner
+      - name: privileged windows tests (account spawn, fence roundtrip)
+        run: cargo test -p mkbox-windows -- --ignored
