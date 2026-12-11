@@ -142,7 +142,11 @@ fn push_subpaths(lines: &mut Vec<String>, rule: &str, entries: &[PathEntry]) {
         match entry {
             PathEntry::All => lines.push(format!("({rule})")),
             PathEntry::Literal(path) => {
-                lines.push(format!("({rule} (subpath {}))", sbpl_string(path)));
+                // Seatbelt matches the real path, so a path the caller reached
+                // through a symlink (macOS `/var` is a link to `/private/var`)
+                // must be written in its canonical form.
+                let resolved = path.canonicalize().unwrap_or_else(|_| path.clone());
+                lines.push(format!("({rule} (subpath {}))", sbpl_string(&resolved)));
             }
             PathEntry::Glob(_) => {}
         }
