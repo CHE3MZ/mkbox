@@ -1,9 +1,0 @@
-# yaml-language-server: $schema=https://taskfile.dev/schema.json
-
-version: '3'
-
-tasks:
-  platform-test-linux:
-    desc: Build and run the Linux feature tests in a microsandbox VM
-    cmds:
-      - cmd: msb run --no-tty -c 4 -m 3G --tmpfs /scratch -v "{{.ROOT_DIR}}:/work" -w /work -e CARGO_TARGET_DIR=/scratch/target rust:1-slim-bookworm -- sh /work/scripts/tasks/feature-test.sh

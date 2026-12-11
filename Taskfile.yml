@@ -1,13 +1,5 @@
 version: '3'
 
-includes:
-  platform-test-macos:
-    taskfile: ./scripts/tasks/platform-test-macos.yml
-    flatten: true
-  platform-test-linux:
-    taskfile: ./scripts/tasks/platform-test-linux.yml
-    flatten: true
-
 tasks:
   default:
     desc: Show all tasks
