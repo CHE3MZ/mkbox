@@ -98,6 +98,8 @@ fn the_backend_confines_writes_reads_and_network() {
         stderr(&env)
     );
 
+    // Plain HTTP, so the macOS system curl does not need keychain access for
+    // TLS inside the sandbox.
     let allowed = sandbox.run(&[
         "--",
         "curl",
@@ -110,7 +112,7 @@ fn the_backend_confines_writes_reads_and_network() {
         "2",
         "--max-time",
         "20",
-        "https://example.com",
+        "http://example.com",
     ]);
     assert_eq!(
         stdout(&allowed).trim(),
@@ -125,11 +127,22 @@ fn the_backend_confines_writes_reads_and_network() {
         "-s",
         "-o",
         "/dev/null",
+        "-w",
+        "%{http_code}",
         "--max-time",
         "10",
-        "https://example.org",
+        "http://example.org",
     ]);
-    assert!(!denied.status.success(), "an unlisted host was reachable");
+    assert_ne!(
+        stdout(&denied).trim(),
+        "200",
+        "an unlisted host was reachable"
+    );
+    assert!(
+        stderr(&denied).contains("refused"),
+        "the refusal was not reported: {}",
+        stderr(&denied)
+    );
 
     let timed = sandbox.run(&["-t", "2", "--", "sleep", "30"]);
     assert!(
