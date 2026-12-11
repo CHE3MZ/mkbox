@@ -408,10 +408,12 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
     )?;
     let readers = forward_streams(&mut process);
     let status = wait_with_timeout(&mut process, timeout)?;
+    let violations = process.violations();
+    drop(process);
     for reader in readers {
         let _ = reader.join();
     }
-    report_violations(&process.violations(), config.violations.on)?;
+    report_violations(&violations, config.violations.on)?;
     if status.success() {
         Ok(())
     } else {

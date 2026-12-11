@@ -598,6 +598,11 @@ fn spawn_windows(
     proxy_port: Option<u16>,
     violations: Arc<Mutex<Vec<Violation>>>,
 ) -> Result<SandboxedProcess> {
+    if options.pty {
+        return Err(SandboxError::Spawn(
+            "a pseudo-terminal is not available on the windows account path yet".to_owned(),
+        ));
+    }
     if resolution.tier == Tier::WindowsElevated {
         let configured = options.windows.proxy_port_range;
         match mkbox_windows::wfp::installed_range() {
