@@ -24,4 +24,4 @@ pub use mkbox_windows::{SetupAction, setup};
 pub use run::Session;
 pub use run::{SandboxedProcess, availability, run_unsandboxed, spawn};
 #[cfg(windows)]
-pub use run::{install_fence, run_restricted, uninstall_fence};
+pub use run::{install_fence, uninstall_fence};

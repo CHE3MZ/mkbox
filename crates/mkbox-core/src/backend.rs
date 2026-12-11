@@ -157,7 +157,15 @@ impl SandboxCapabilities {
     #[must_use]
     pub fn satisfies(&self, requirements: &PolicyRequirements) -> bool {
         (!requirements.read_deny || self.fs_read_deny)
-            && (!requirements.write_deny || self.fs_write_deny)
+            && self.satisfies_without_read_deny(requirements)
+    }
+
+    /// Whether these capabilities can enforce every requirement except read
+    /// denial. A backend that can only fall short on reads uses this to report a
+    /// degraded read guarantee instead of failing outright.
+    #[must_use]
+    pub fn satisfies_without_read_deny(&self, requirements: &PolicyRequirements) -> bool {
+        (!requirements.write_deny || self.fs_write_deny)
             && (!requirements.network_control || self.network != NetworkEnforcement::None)
     }
 }
@@ -194,8 +202,8 @@ pub struct Resolution {
     pub tier: Tier,
     /// What that backend can enforce.
     pub capabilities: SandboxCapabilities,
-    /// A guarantee that is weaker than it could be on this host.
-    pub degraded: Option<DegradedReason>,
+    /// Every guarantee that is weaker than it could be on this host.
+    pub degraded: Vec<DegradedReason>,
 }
 
 /// A weaker guarantee the caller should surface.
@@ -203,6 +211,8 @@ pub struct Resolution {
 pub enum DegradedReason {
     /// The backend has no kernel network fence, so egress control is proxy only.
     NetworkProxyOnly,
+    /// The backend cannot deny reads, so paths a policy denies stay readable.
+    ReadDenyUnsupported,
 }
 
 impl Tier {
@@ -223,10 +233,10 @@ impl Tier {
                 needs_provisioning: true,
             },
             Self::WindowsRestricted => SandboxCapabilities {
-                fs_read_deny: true,
+                fs_read_deny: false,
                 fs_write_deny: true,
                 network: NetworkEnforcement::ProxyOnly,
-                needs_provisioning: true,
+                needs_provisioning: false,
             },
         }
     }
@@ -237,6 +247,12 @@ impl Tier {
 /// `Auto` tries the strongest available backend first and keeps the first one
 /// that can enforce the policy. An explicit [`Selection::Standard`] or
 /// [`Selection::Psec`] never falls back to a different backend.
+///
+/// The account-free Windows restricted tier is the one exception to a full
+/// match: it can enforce writes and control egress through the proxy, but it
+/// cannot deny reads. When that is the only shortfall, it is chosen with a
+/// [`DegradedReason::ReadDenyUnsupported`] so the caller can warn instead of
+/// failing, which matches how [`DegradedReason::NetworkProxyOnly`] is handled.
 ///
 /// # Errors
 ///
@@ -254,15 +270,26 @@ pub fn resolve(
 
     for tier in candidates {
         let capabilities = tier.capabilities();
-        if capabilities.satisfies(&requirements) {
-            let degraded =
-                (tier == Tier::WindowsRestricted).then_some(DegradedReason::NetworkProxyOnly);
-            return Ok(Resolution {
-                tier,
-                capabilities,
-                degraded,
-            });
+        let read_degraded = requirements.read_deny && !capabilities.fs_read_deny;
+        let acceptable = capabilities.satisfies(&requirements)
+            || (tier == Tier::WindowsRestricted
+                && read_degraded
+                && capabilities.satisfies_without_read_deny(&requirements));
+        if !acceptable {
+            continue;
         }
+        let mut degraded = Vec::new();
+        if tier == Tier::WindowsRestricted {
+            degraded.push(DegradedReason::NetworkProxyOnly);
+        }
+        if read_degraded {
+            degraded.push(DegradedReason::ReadDenyUnsupported);
+        }
+        return Ok(Resolution {
+            tier,
+            capabilities,
+            degraded,
+        });
     }
 
     Err(SandboxError::Unsatisfiable(
@@ -346,7 +373,7 @@ mod tests {
         )
         .expect("linux should resolve");
         assert_eq!(resolution.tier, Tier::LinuxBwrap);
-        assert!(resolution.degraded.is_none());
+        assert_eq!(resolution.degraded, Vec::new());
         assert_eq!(
             resolution.capabilities.network,
             NetworkEnforcement::KernelFence
@@ -411,7 +438,7 @@ mod tests {
         )
         .expect("windows should resolve");
         assert_eq!(resolution.tier, Tier::WindowsElevated);
-        assert!(resolution.degraded.is_none());
+        assert_eq!(resolution.degraded, Vec::new());
     }
 
     #[test]
@@ -424,11 +451,37 @@ mod tests {
         )
         .expect("windows should resolve");
         assert_eq!(resolution.tier, Tier::WindowsRestricted);
-        assert_eq!(resolution.degraded, Some(DegradedReason::NetworkProxyOnly));
+        assert_eq!(resolution.degraded, vec![DegradedReason::NetworkProxyOnly]);
         assert_eq!(
             resolution.capabilities.network,
             NetworkEnforcement::ProxyOnly
         );
+    }
+
+    #[test]
+    fn windows_restricted_warns_that_read_deny_is_unsupported() {
+        let resolution = resolve(
+            Selection::Auto,
+            Platform::Windows,
+            Availability::default(),
+            &policy_with_read_deny(),
+        )
+        .expect("windows should resolve with a degraded read guarantee");
+        assert_eq!(resolution.tier, Tier::WindowsRestricted);
+        assert!(!resolution.capabilities.fs_read_deny);
+        assert_eq!(
+            resolution.degraded,
+            vec![
+                DegradedReason::NetworkProxyOnly,
+                DegradedReason::ReadDenyUnsupported,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_account_free_tier_needs_no_provisioning() {
+        assert!(!Tier::WindowsRestricted.capabilities().needs_provisioning);
+        assert!(Tier::WindowsElevated.capabilities().needs_provisioning);
     }
 
     #[test]

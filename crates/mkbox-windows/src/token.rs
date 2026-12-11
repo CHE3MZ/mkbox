@@ -1,14 +1,16 @@
-//! Create a restricted token for the current process.
+//! Create a write-restricted token for the account-free sandbox.
 
 use std::io;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID, SetLastError};
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
-    IsTokenRestricted, LUA_TOKEN, SID_AND_ATTRIBUTES, SecurityImpersonation, TOKEN_ALL_ACCESS,
-    TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, WRITE_RESTRICTED, WinBuiltinAdministratorsSid,
-    WinRestrictedCodeSid, WinWorldSid,
+    AdjustTokenPrivileges, CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE,
+    DuplicateTokenEx, IsTokenRestricted, LUA_TOKEN, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+    SE_PRIVILEGE_ENABLED, SID_AND_ATTRIBUTES, SecurityImpersonation, TOKEN_ADJUST_DEFAULT,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenPrimary, WRITE_RESTRICTED,
+    WinBuiltinAdministratorsSid, WinRestrictedCodeSid, WinWorldSid,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -17,30 +19,44 @@ use crate::acl::Sid;
 /// The largest a `SID` can be.
 const MAX_SID_SIZE: usize = 68;
 
+/// The token access a launch needs.
+const TOKEN_ACCESS: u32 = TOKEN_QUERY
+    | TOKEN_DUPLICATE
+    | TOKEN_ASSIGN_PRIMARY
+    | TOKEN_ADJUST_DEFAULT
+    | TOKEN_ADJUST_SESSIONID
+    | TOKEN_ADJUST_PRIVILEGES;
+
 /// A restricted version of the current process token.
 ///
 /// The token disables the administrators group and every privilege, is a LUA
-/// token, and is write restricted with `Everyone`, `RESTRICTED`, and the
-/// current user as its restricting groups. The current user is in the list so
-/// write access granted to that account's SID is honoured. It is dropped by
-/// closing the handle.
+/// token, and is write restricted with the sandbox capability SID, `Everyone`,
+/// and `RESTRICTED` as its restricting groups. A write is allowed only where a
+/// restricting group is granted, so the sandbox can write inside the paths its
+/// policy opens and nowhere else. Reads are not checked against the restricting
+/// groups, so this token cannot deny reads. It is dropped by closing the handle.
 #[derive(Debug)]
 pub struct RestrictedToken {
     handle: HANDLE,
 }
 
 impl RestrictedToken {
-    /// Build the token from the current process token.
+    /// Build the token from the current process token, restricted to
+    /// `capability`.
+    ///
+    /// Because the token is a restricted version of the caller's own primary
+    /// token, creating a process under it needs no elevation. The bypass
+    /// traverse privilege is re-enabled so the sandbox can walk directories it
+    /// may not list.
     ///
     /// # Errors
     ///
     /// Returns the last operating system error when a token or SID cannot be
     /// created.
-    pub fn create() -> io::Result<Self> {
+    pub fn create(capability: &Sid) -> io::Result<Self> {
         let mut administrators = well_known_sid(WinBuiltinAdministratorsSid)?;
         let mut everyone = well_known_sid(WinWorldSid)?;
-        let mut restricted = well_known_sid(WinRestrictedCodeSid)?;
-        let user = Sid::current_user()?;
+        let mut restricted_code = well_known_sid(WinRestrictedCodeSid)?;
 
         let disable = [SID_AND_ATTRIBUTES {
             Sid: administrators.as_mut_ptr().cast(),
@@ -48,35 +64,30 @@ impl RestrictedToken {
         }];
         let restrict = [
             SID_AND_ATTRIBUTES {
+                Sid: capability.as_ptr(),
+                Attributes: 0,
+            },
+            SID_AND_ATTRIBUTES {
                 Sid: everyone.as_mut_ptr().cast(),
                 Attributes: 0,
             },
             SID_AND_ATTRIBUTES {
-                Sid: restricted.as_mut_ptr().cast(),
-                Attributes: 0,
-            },
-            SID_AND_ATTRIBUTES {
-                Sid: user.as_ptr(),
+                Sid: restricted_code.as_mut_ptr().cast(),
                 Attributes: 0,
             },
         ];
 
         unsafe {
             let mut process_token: HANDLE = ptr::null_mut();
-            if OpenProcessToken(
-                GetCurrentProcess(),
-                TOKEN_QUERY | TOKEN_DUPLICATE,
-                &raw mut process_token,
-            ) == 0
-            {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ACCESS, &raw mut process_token) == 0 {
                 return Err(io::Error::last_os_error());
             }
 
             let mut restricted: HANDLE = ptr::null_mut();
-            let result = CreateRestrictedToken(
+            let created = CreateRestrictedToken(
                 process_token,
                 DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED,
-                1,
+                u32::try_from(disable.len()).unwrap_or(u32::MAX),
                 disable.as_ptr(),
                 0,
                 ptr::null(),
@@ -84,9 +95,13 @@ impl RestrictedToken {
                 restrict.as_ptr(),
                 &raw mut restricted,
             );
-            if result == 0 {
-                let error = io::Error::last_os_error();
-                CloseHandle(process_token);
+            CloseHandle(process_token);
+            if created == 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            if let Err(error) = enable_bypass_traverse(restricted) {
+                CloseHandle(restricted);
                 return Err(error);
             }
 
@@ -101,7 +116,6 @@ impl RestrictedToken {
             );
             let error = io::Error::last_os_error();
             CloseHandle(restricted);
-            CloseHandle(process_token);
             if duplicated == 0 {
                 return Err(error);
             }
@@ -130,6 +144,47 @@ impl Drop for RestrictedToken {
     }
 }
 
+/// Re-enable the bypass traverse privilege on a freshly disabled token.
+unsafe fn enable_bypass_traverse(token: HANDLE) -> io::Result<()> {
+    let name: Vec<u16> = "SeChangeNotifyPrivilege"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut luid = LUID {
+        LowPart: 0,
+        HighPart: 0,
+    };
+    if unsafe { LookupPrivilegeValueW(ptr::null(), name.as_ptr(), &raw mut luid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let mut privileges: TOKEN_PRIVILEGES = unsafe { std::mem::zeroed() };
+    privileges.PrivilegeCount = 1;
+    privileges.Privileges[0] = LUID_AND_ATTRIBUTES {
+        Luid: luid,
+        Attributes: SE_PRIVILEGE_ENABLED,
+    };
+    unsafe {
+        SetLastError(0);
+        if AdjustTokenPrivileges(
+            token,
+            0,
+            &raw const privileges,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error().unwrap_or(0) != 0 {
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn well_known_sid(kind: i32) -> io::Result<Vec<u8>> {
     let mut buffer = vec![0u8; MAX_SID_SIZE];
     let mut size = u32::try_from(MAX_SID_SIZE).expect("a SID fits in a u32");
@@ -144,16 +199,22 @@ fn well_known_sid(kind: i32) -> io::Result<Vec<u8>> {
     if created == 0 {
         return Err(io::Error::last_os_error());
     }
+    buffer.truncate(size as usize);
     Ok(buffer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::RestrictedToken;
+    use crate::acl::Sid;
+
+    fn capability() -> Sid {
+        Sid::from_string("S-1-5-21-1-2-3-4").expect("capability sid")
+    }
 
     #[test]
     fn a_new_token_is_restricted() {
-        let token = RestrictedToken::create().expect("create the restricted token");
+        let token = RestrictedToken::create(&capability()).expect("create the restricted token");
         assert!(token.is_restricted());
     }
 }

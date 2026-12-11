@@ -7,6 +7,8 @@
 #[cfg(windows)]
 mod acl;
 #[cfg(windows)]
+mod capability;
+#[cfg(windows)]
 mod credentials;
 #[cfg(windows)]
 mod desktop;
@@ -14,6 +16,8 @@ mod desktop;
 pub mod fs;
 #[cfg(windows)]
 mod probe;
+#[cfg(windows)]
+mod protect;
 #[cfg(windows)]
 pub mod psec;
 #[cfg(windows)]
@@ -36,6 +40,6 @@ pub use probe::availability;
 #[cfg(windows)]
 pub use setup::{SetupAction, setup};
 #[cfg(windows)]
-pub use spawn::{SandboxProcess, run_as_sandbox, run_restricted_child, spawn};
+pub use spawn::{SandboxProcess, run_as_sandbox, spawn, spawn_restricted};
 #[cfg(windows)]
 pub use token::RestrictedToken;

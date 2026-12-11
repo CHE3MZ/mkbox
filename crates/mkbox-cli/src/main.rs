@@ -118,10 +118,6 @@ struct Cli {
     #[arg(long, value_enum, hide = true)]
     fence: Option<SetupAction>,
 
-    /// Internal: run the restricted runner stage.
-    #[arg(long, hide = true)]
-    runner: bool,
-
     /// The command to run.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     command: Vec<String>,
@@ -196,9 +192,6 @@ enum CliError {
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
-    if cli.runner {
-        return runner(cli);
-    }
     match selected_action(cli)? {
         Some(Action::Health) => health(cli),
         Some(Action::Setup(action)) => setup(action),
@@ -251,7 +244,11 @@ fn health(cli: &Cli) -> Result<(), CliError> {
             "platform": format!("{platform:?}"),
             "selection": format!("{selection:?}"),
             "tier": format!("{:?}", resolution.tier),
-            "degraded": resolution.degraded.map(|reason| format!("{reason:?}")),
+            "degraded": resolution
+                .degraded
+                .iter()
+                .map(|reason| format!("{reason:?}"))
+                .collect::<Vec<_>>(),
             "capabilities": {
                 "read_deny": resolution.capabilities.fs_read_deny,
                 "write_deny": resolution.capabilities.fs_write_deny,
@@ -269,7 +266,7 @@ fn health(cli: &Cli) -> Result<(), CliError> {
             "needs provisioning: {}",
             resolution.capabilities.needs_provisioning
         );
-        if let Some(reason) = resolution.degraded {
+        for reason in &resolution.degraded {
             println!("degraded: {reason:?}");
         }
     }
@@ -308,35 +305,6 @@ fn fence(_action: SetupAction) -> Result<(), CliError> {
     Ok(())
 }
 
-#[cfg(windows)]
-fn runner(cli: &Cli) -> Result<(), CliError> {
-    let (program, args) = cli
-        .command
-        .split_first()
-        .ok_or_else(|| CliError::Usage("the runner needs a command".to_owned()))?;
-    let cwd = std::env::current_dir().map_err(|source| CliError::Wait { source })?;
-    let code = match mkbox::run_restricted(program, args, &cwd) {
-        Ok(code) => code,
-        Err(error) => {
-            if let Some(path) = std::env::var_os("MKBOX_RUNNER_LOG") {
-                let _ = std::fs::write(path, format!("{error}\n"));
-            }
-            return Err(CliError::Setup(format!(
-                "the restricted runner failed: {error}"
-            )));
-        }
-    };
-    std::process::exit(code.cast_signed());
-}
-
-#[cfg(not(windows))]
-#[allow(clippy::unnecessary_wraps)]
-fn runner(_cli: &Cli) -> Result<(), CliError> {
-    Err(CliError::Usage(
-        "the runner mode is windows only".to_owned(),
-    ))
-}
-
 fn init(cli: &Cli) -> Result<(), CliError> {
     let path = config_path(cli);
     if path.exists() {
@@ -361,8 +329,8 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
     let availability = availability(&config);
 
     let resolution = resolve(selection, platform, availability, &policy)?;
-    if let Some(reason) = resolution.degraded {
-        eprintln!("mkbox: warning: {}", degraded_note(reason));
+    for reason in &resolution.degraded {
+        eprintln!("mkbox: warning: {}", degraded_note(*reason));
     }
 
     let (program, args) = cli
@@ -484,6 +452,9 @@ fn degraded_note(reason: DegradedReason) -> &'static str {
     match reason {
         DegradedReason::NetworkProxyOnly => {
             "network egress is enforced only through the proxy; the OS fence is not active"
+        }
+        DegradedReason::ReadDenyUnsupported => {
+            "denied read paths stay readable; this backend cannot deny reads"
         }
     }
 }
@@ -651,14 +622,6 @@ mod tests {
             config_path(&parse(&["mkbox", "echo"])),
             PathBuf::from("mkbox.yml")
         );
-    }
-
-    #[test]
-    fn a_runner_without_a_command_is_a_usage_error() {
-        assert!(matches!(
-            run(&parse(&["mkbox", "--runner"])),
-            Err(CliError::Usage(_))
-        ));
     }
 
     #[test]

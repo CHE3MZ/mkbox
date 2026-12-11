@@ -27,7 +27,7 @@ enum Inner {
     /// A process running under a pseudo-terminal.
     #[cfg(unix)]
     Pty(PtyProcess),
-    /// A process running as the provisioned Windows account.
+    /// A process running under the Windows sandbox.
     #[cfg(windows)]
     Windows(mkbox_windows::SandboxProcess),
 }
@@ -224,17 +224,6 @@ pub fn install_fence(allow_loopback: bool) -> io::Result<()> {
 #[cfg(windows)]
 pub fn uninstall_fence() -> io::Result<usize> {
     mkbox_windows::wfp::uninstall()
-}
-
-/// Run the restricted runner stage: start `program` under a write-restricted
-/// token of the current user.
-///
-/// # Errors
-///
-/// Returns the IO error when the token or the process cannot be created.
-#[cfg(windows)]
-pub fn run_restricted(program: &str, args: &[String], cwd: &std::path::Path) -> io::Result<u32> {
-    mkbox_windows::run_restricted_child(program, args, cwd)
 }
 
 /// Run `command` with no sandbox at all.
@@ -647,25 +636,27 @@ fn spawn_windows(
             violations,
         });
     }
-    let (program, args) = if resolution.tier == Tier::WindowsRestricted {
-        let runner = std::env::current_exe().map_err(|error| {
-            SandboxError::Spawn(format!("could not find the restricted runner: {error}"))
-        })?;
-        let mut args = vec!["--runner".to_owned(), command.program.clone()];
-        args.extend(command.args.iter().cloned());
-        (runner.to_string_lossy().into_owned(), args)
+    let process = if resolution.tier == Tier::WindowsRestricted {
+        mkbox_windows::spawn_restricted(
+            &resolved.filesystem,
+            &command.program,
+            &command.args,
+            &env,
+            &command.env_remove,
+            command.clear_env,
+            &command.cwd,
+        )
     } else {
-        (command.program.clone(), command.args.clone())
-    };
-    let process = mkbox_windows::spawn(
-        &resolved.filesystem,
-        &program,
-        &args,
-        &env,
-        &command.env_remove,
-        command.clear_env,
-        &command.cwd,
-    )
+        mkbox_windows::spawn(
+            &resolved.filesystem,
+            &command.program,
+            &command.args,
+            &env,
+            &command.env_remove,
+            command.clear_env,
+            &command.cwd,
+        )
+    }
     .map_err(|error| SandboxError::Spawn(format!("could not run {}: {error}", command.program)))?;
     Ok(SandboxedProcess {
         resolution,
@@ -780,7 +771,7 @@ mod tests {
         let resolution = Resolution {
             tier: Tier::LinuxBwrap,
             capabilities: Tier::LinuxBwrap.capabilities(),
-            degraded: None,
+            degraded: Vec::new(),
         };
         let mut process = spawn_pty_process(&prepared, std::path::Path::new("/"), resolution)
             .expect("spawn under a pty");

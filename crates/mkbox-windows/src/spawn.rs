@@ -1,4 +1,7 @@
-//! Run a process as the provisioned sandbox account.
+//! Run a process inside the Windows sandbox.
+//!
+//! The elevated path runs as the provisioned account. The restricted path runs
+//! account-free under a write-restricted token of the current user.
 
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -11,9 +14,7 @@ use std::ptr;
 use mkbox_core::FilesystemPolicy;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-use windows_sys::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -215,21 +216,70 @@ pub fn run_as_sandbox(
     Ok(process.wait()?.code().unwrap_or(1).cast_unsigned())
 }
 
-/// Run `program` under a write-restricted token of the current user.
+/// Spawn `program` under a write-restricted token of the current user.
 ///
-/// This is the runner stage for the restricted tier. The process calling it is
-/// already the sandbox account, so the restricted token derives from that
-/// account's own token and needs no privilege to launch the target. The target
-/// inherits this process's desktop.
+/// This is the account-free restricted tier: it needs no provisioned account.
+/// The filesystem policy is stamped onto a stable capability SID, the token is
+/// restricted to that SID for writes, this process is locked against the child,
+/// and the target starts on a private desktop in a kill-on-close job object.
+///
+/// Only the policy's write rules take effect; reads stay open, so a policy that
+/// denies reads reports that as a degraded guarantee.
 ///
 /// # Errors
 ///
-/// Returns the last operating system error when the token, job, or process
-/// cannot be created.
-pub fn run_restricted_child(program: &str, args: &[String], cwd: &Path) -> io::Result<u32> {
-    let token = RestrictedToken::create()?;
-    let job = create_job()?;
+/// Returns the last operating system error when the capability, the token, the
+/// lockdown, the desktop, the job, or the process cannot be created.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_restricted(
+    filesystem: &FilesystemPolicy,
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+    env_remove: &[String],
+    clear_env: bool,
+    cwd: &Path,
+) -> io::Result<SandboxProcess> {
+    let capability = crate::capability::current()?;
+    fs::apply_writes(filesystem, &capability)?;
+    let token = RestrictedToken::create(&capability)?;
+    crate::protect::deny_for_sandbox(&capability)?;
+    let mut desktop = PrivateDesktop::create()?;
+    let (output, write) = create_output_pipe()?;
+    let launched = launch_restricted(
+        &token,
+        program,
+        args,
+        cwd,
+        env,
+        env_remove,
+        clear_env,
+        write,
+        &mut desktop,
+    );
+    unsafe { CloseHandle(write) };
+    let (process, job) = launched?;
+    Ok(SandboxProcess::new(
+        process,
+        job,
+        Some(output),
+        Some(desktop),
+        None,
+    ))
+}
 
+#[allow(clippy::too_many_arguments)]
+fn launch_restricted(
+    token: &RestrictedToken,
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+    env_remove: &[String],
+    clear_env: bool,
+    output: HANDLE,
+    desktop: &mut PrivateDesktop,
+) -> io::Result<(HANDLE, HANDLE)> {
     let command_line = build_command_line(program, args);
     let mut command: Vec<u16> = command_line
         .encode_utf16()
@@ -240,14 +290,17 @@ pub fn run_restricted_child(program: &str, args: &[String], cwd: &Path) -> io::R
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    let environment = environment_block(&[], &[], false);
+    let environment = environment_block(env, env_remove, clear_env);
+
+    let job = create_job()?;
 
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(u32::MAX);
     startup.dwFlags = STARTF_USESTDHANDLES;
     startup.hStdInput = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-    startup.hStdOutput = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
-    startup.hStdError = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    startup.hStdOutput = output;
+    startup.hStdError = output;
+    startup.lpDesktop = desktop.startup_desktop();
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
     let created = unsafe {
@@ -271,17 +324,12 @@ pub fn run_restricted_child(program: &str, args: &[String], cwd: &Path) -> io::R
         return Err(error);
     }
 
-    let mut exit_code = 0u32;
     unsafe {
         AssignProcessToJobObject(job, info.hProcess);
         ResumeThread(info.hThread);
-        WaitForSingleObject(info.hProcess, INFINITE);
-        GetExitCodeProcess(info.hProcess, &raw mut exit_code);
         CloseHandle(info.hThread);
-        CloseHandle(info.hProcess);
-        CloseHandle(job);
     }
-    Ok(exit_code)
+    Ok((info.hProcess, job))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -470,8 +518,25 @@ fn quote(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{environment_block, run_as_sandbox};
-    use mkbox_core::FilesystemPolicy;
+    use super::{environment_block, run_as_sandbox, spawn_restricted};
+    use mkbox_core::{FilesystemPolicy, PathEntry};
+
+    fn system32() -> std::path::PathBuf {
+        let root = std::env::var_os("SystemRoot").map_or_else(
+            || std::path::PathBuf::from("C:\\Windows"),
+            std::path::PathBuf::from,
+        );
+        root.join("System32")
+    }
+
+    fn tempdir() -> std::path::PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos());
+        let path = std::env::temp_dir().join(format!("mkbox-restricted-{stamp}"));
+        let _ = std::fs::create_dir_all(&path);
+        path
+    }
 
     #[test]
     fn the_account_output_reaches_the_reader() {
@@ -542,5 +607,132 @@ mod tests {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => panic!("the sandbox process failed to start: {error}"),
         }
+    }
+
+    #[test]
+    fn the_account_free_sandbox_runs_a_process() {
+        let args = vec!["/C".to_owned(), "echo mkbox-restricted".to_owned()];
+        let mut process = spawn_restricted(
+            &FilesystemPolicy::default(),
+            "cmd",
+            &args,
+            &[],
+            &[],
+            false,
+            &system32(),
+        )
+        .expect("the account free sandbox should start");
+        let mut output = process.take_output().expect("output reader");
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut output, &mut text).expect("read output");
+        let status = process.wait().expect("wait");
+        assert!(text.contains("mkbox-restricted"), "captured: {text:?}");
+        assert_eq!(status.code(), Some(0), "captured: {text:?}");
+    }
+
+    #[test]
+    fn the_account_free_sandbox_blocks_writes_outside_the_allowed_path() {
+        let root = tempdir();
+        // The temp directory can carry broad grants, so seal the root to the
+        // current user alone. Then the capability SID is the only restricting
+        // group that could allow a write, which is exactly what is under test.
+        seal(&root);
+        let allowed = root.join("allowed");
+        let denied = root.join("denied");
+        std::fs::create_dir_all(&allowed).expect("allowed dir");
+        std::fs::create_dir_all(&denied).expect("denied dir");
+        let filesystem = FilesystemPolicy {
+            allow_write: vec![PathEntry::Literal(allowed.clone())],
+            ..FilesystemPolicy::default()
+        };
+        run_write(&filesystem, &allowed, "inside.txt");
+        run_write(&filesystem, &denied, "outside.txt");
+        assert!(
+            allowed.join("inside.txt").exists(),
+            "the allowed write did not land"
+        );
+        assert!(
+            !denied.join("outside.txt").exists(),
+            "the denied write landed"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Replace `path`'s access list with one that grants the current user only,
+    /// breaking inheritance.
+    fn seal(path: &std::path::Path) {
+        use std::os::windows::ffi::OsStrExt;
+
+        use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_FILE_OBJECT,
+            SetNamedSecurityInfoW,
+        };
+        use windows_sys::Win32::Security::{
+            ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
+            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        };
+
+        use crate::acl::Sid;
+
+        let user = Sid::current_user()
+            .expect("current user")
+            .to_string()
+            .expect("sid string");
+        let sddl: Vec<u16> = format!("D:P(A;OICI;FA;;;{user})")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let converted = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &raw mut descriptor,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(converted, 0, "convert the sealing sddl");
+
+        let mut present = 0i32;
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut defaulted = 0i32;
+        unsafe {
+            GetSecurityDescriptorDacl(
+                descriptor,
+                &raw mut present,
+                &raw mut dacl,
+                &raw mut defaulted,
+            );
+        }
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                wide.as_ptr().cast_mut(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+            )
+        };
+        unsafe { LocalFree(descriptor as HLOCAL) };
+        assert_eq!(status, 0, "set the sealing dacl");
+    }
+
+    fn run_write(filesystem: &FilesystemPolicy, cwd: &std::path::Path, name: &str) {
+        let args = vec!["/C".to_owned(), format!("echo data>{name}")];
+        let mut process = spawn_restricted(filesystem, "cmd", &args, &[], &[], false, cwd)
+            .expect("the write sandbox should start");
+        if let Some(mut output) = process.take_output() {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut output, &mut text);
+        }
+        let _ = process.wait();
     }
 }

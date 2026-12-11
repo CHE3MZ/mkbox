@@ -8,9 +8,9 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW,
-    REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
-    TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    ConvertSidToStringSidW, ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS,
+    GetNamedSecurityInfoW, REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW,
+    TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, CONTAINER_INHERIT_ACE, CopySid, DACL_SECURITY_INFORMATION, EqualSid,
@@ -74,6 +74,33 @@ impl Sid {
         }
         buffer.truncate(size as usize);
         Ok(Self(buffer))
+    }
+
+    /// Build a SID from its string form, like `S-1-5-21-1-2-3-4`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the operating system error when the text is not a valid SID.
+    pub fn from_string(text: &str) -> io::Result<Self> {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut source: PSID = ptr::null_mut();
+        if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &raw mut source) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let length = unsafe { GetLengthSid(source) } as usize;
+        let mut bytes = vec![0u8; length];
+        let copied = unsafe {
+            CopySid(
+                u32::try_from(length).unwrap_or(u32::MAX),
+                bytes.as_mut_ptr().cast(),
+                source,
+            )
+        };
+        unsafe { LocalFree(source as HLOCAL) };
+        if copied == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(bytes))
     }
 
     /// The SID of the current process user.

@@ -93,6 +93,27 @@ pub fn apply(policy: &FilesystemPolicy, sid: &Sid) -> io::Result<()> {
     Ok(())
 }
 
+/// Apply only the write rules of a policy to `sid`.
+///
+/// The account-free sandbox runs under a write-restricted token, where only the
+/// restricting groups decide writes. Its read rules cannot take effect there, so
+/// this applies the write grants and denies and ignores the read entries.
+///
+/// # Errors
+///
+/// Returns the operating system error when a path cannot be read or written,
+/// and the same error as [`plan`] when a glob was not resolved.
+pub fn apply_writes(policy: &FilesystemPolicy, sid: &Sid) -> io::Result<()> {
+    for (path, action) in plan(policy)? {
+        match action {
+            Action::GrantWrite => grant(&path, sid, action.rights())?,
+            Action::DenyWrite => deny(&path, sid, action.rights())?,
+            Action::GrantRead | Action::DenyRead => {}
+        }
+    }
+    Ok(())
+}
+
 fn paths(entry: &PathEntry) -> io::Result<Vec<PathBuf>> {
     match entry {
         PathEntry::Literal(path) => Ok(vec![path.clone()]),
