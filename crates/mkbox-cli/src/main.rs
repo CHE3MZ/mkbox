@@ -4,11 +4,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use clap::error::ErrorKind;
 use clap::{Parser, ValueEnum};
 use mkbox::{
     Availability, BackendSelection, Command, Config, DegradedReason, Platform, ViolationAction,
     WindowsTier, resolve,
 };
+
+mod help;
 
 /// The config mkbox writes when asked to create a new one.
 const DEFAULT_CONFIG: &str = r#"version: 1
@@ -34,7 +37,17 @@ network:
 "#;
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            if error.kind() == ErrorKind::DisplayHelp {
+                help::print();
+                return ExitCode::SUCCESS;
+            }
+            let _ = error.print();
+            return exit_code(Some(error.exit_code()));
+        }
+    };
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Exit(status)) => exit_code(status.code()),
@@ -57,7 +70,7 @@ const CONFIG_CANDIDATES: [&str; 4] = ["mkbox.yml", "mkbox.yaml", ".mkbox.yml", "
 
 /// Run commands in a sandbox.
 #[derive(Debug, Parser)]
-#[command(name = "mkbox", version, about = "Run commands in a sandbox")]
+#[command(name = "mkbox", version, about = help::ABOUT)]
 #[allow(clippy::struct_excessive_bools)]
 struct Cli {
     /// Show verbose logging text.
@@ -77,11 +90,11 @@ struct Cli {
     dir: Option<PathBuf>,
 
     /// An identifier for this command, used to attribute violations.
-    #[arg(long)]
+    #[arg(short = 'i', long)]
     id: Option<String>,
 
     /// Run the command under a pseudo-terminal.
-    #[arg(long)]
+    #[arg(short = 'P', long)]
     pty: bool,
 
     /// Use a JSON output format.

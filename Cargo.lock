@@ -351,6 +351,9 @@ dependencies = [
 name = "mkbox-cli"
 version = "0.1.0"
 dependencies = [
+ "anstream",
+ "anstyle",
+ "anstyle-query",
  "clap",
  "mkbox",
  "mkbox-core",
