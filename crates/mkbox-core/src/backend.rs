@@ -299,13 +299,19 @@ fn candidates(
     }
 }
 
+/// The Windows tiers to try, strongest first.
+///
+/// The provisioned elevated account is the default: it is the tier a machine is
+/// set up for by `--setup`, and it has the kernel fence. PSEC is experimental
+/// and only present on some hosts, so it is a fallback rather than the default,
+/// and the fence-less restricted tier is last.
 fn windows_auto_order(availability: Availability) -> Vec<Tier> {
     let mut tiers = Vec::new();
-    if availability.psec {
-        tiers.push(Tier::WindowsPsec);
-    }
     if availability.elevated_provisioned {
         tiers.push(Tier::WindowsElevated);
+    }
+    if availability.psec {
+        tiers.push(Tier::WindowsPsec);
     }
     tiers.push(Tier::WindowsRestricted);
     tiers
@@ -360,10 +366,26 @@ mod tests {
     }
 
     #[test]
-    fn windows_auto_prefers_psec() {
+    fn windows_auto_prefers_the_elevated_account() {
         let availability = Availability {
             psec: true,
             elevated_provisioned: true,
+        };
+        let resolution = resolve(
+            Selection::Auto,
+            Platform::Windows,
+            availability,
+            &SandboxPolicy::default(),
+        )
+        .expect("windows should resolve");
+        assert_eq!(resolution.tier, Tier::WindowsElevated);
+    }
+
+    #[test]
+    fn windows_auto_uses_psec_when_unprovisioned() {
+        let availability = Availability {
+            psec: true,
+            elevated_provisioned: false,
         };
         let resolution = resolve(
             Selection::Auto,
