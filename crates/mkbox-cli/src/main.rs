@@ -12,6 +12,10 @@ use mkbox::{
 };
 
 mod help;
+mod notice;
+mod style;
+
+use notice::Notice;
 
 /// The config mkbox writes when asked to create a new one.
 const DEFAULT_CONFIG: &str = r#"version: 1
@@ -52,7 +56,11 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Exit(status)) => exit_code(status.code()),
         Err(error) => {
-            eprintln!("mkbox: {error}");
+            let notice = match &error {
+                CliError::Usage(_) => Notice::Info,
+                _ => Notice::Error,
+            };
+            notice.emit(&error.to_string());
             ExitCode::FAILURE
         }
     }
@@ -343,7 +351,7 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
 
     let resolution = resolve(selection, platform, availability, &policy)?;
     for reason in &resolution.degraded {
-        eprintln!("mkbox: warning: {}", degraded_note(*reason));
+        Notice::Warning.emit(degraded_note(*reason));
     }
 
     let (program, args) = cli
@@ -372,9 +380,9 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
     let timeout = cli.timeout.unwrap_or(config.process.timeout_seconds);
 
     if cli.verbose {
-        eprintln!(
-            "mkbox: platform={platform:?} selection={selection:?} program={program} timeout={timeout}"
-        );
+        Notice::Info.emit(&format!(
+            "platform={platform:?} selection={selection:?} program={program} timeout={timeout}"
+        ));
     }
 
     let mut options = config.backend_options();
@@ -448,10 +456,10 @@ fn report_violations(violations: &[mkbox::Violation], on: ViolationAction) -> Re
             .id
             .as_deref()
             .map_or_else(String::new, |id| format!("[{id}] "));
-        eprintln!(
-            "mkbox: {tag}refused {}:{} ({})",
+        Notice::Warning.emit(&format!(
+            "{tag}refused {}:{} ({})",
             violation.host, violation.port, violation.reason
-        );
+        ));
     }
     if on == ViolationAction::Error && !violations.is_empty() {
         return Err(CliError::Setup(

@@ -2,15 +2,12 @@
 //!
 //! The screen is built from reusable [`Section`] blocks, so the heading color
 //! and the two column row shape live in one place instead of being spelled out
-//! per heading. Colors follow the terminal: the exact 24 bit values where true
-//! color is supported, the nearest indexed colors on terminals that only do 256
-//! or 16 colors such as older macOS Terminal.app, and no escapes at all when
-//! color is off or the output is piped.
+//! per heading. Colors come from [`crate::style`], which picks the exact values
+//! for the terminal's color level.
 
-use std::fmt::Write as _;
-use std::io::Write as _;
+use anstyle::Style;
 
-use anstyle::{Ansi256Color, Color, RgbColor, Style};
+use crate::style::{self, Level};
 
 /// The one line description shown at the top of the help.
 pub const ABOUT: &str = "Run commands in a sandbox";
@@ -159,14 +156,6 @@ const ACTIONS: Section = Section {
 
 const SECTIONS: [&Section; 2] = [&OPTIONS, &ACTIONS];
 
-/// How much color the terminal can show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Level {
-    None,
-    Indexed,
-    Truecolor,
-}
-
 /// The colors the screen is painted with.
 struct Palette {
     title: Style,
@@ -176,79 +165,32 @@ struct Palette {
 
 impl Palette {
     fn for_level(level: Level) -> Self {
-        match level {
-            Level::None => Self {
-                title: Style::new(),
-                heading: Style::new(),
-                accent: Style::new(),
-            },
-            Level::Indexed => Self {
-                title: fg(Color::Ansi256(Ansi256Color(indexed::TITLE))),
-                heading: fg(Color::Ansi256(Ansi256Color(indexed::HEADING))),
-                accent: fg(Color::Ansi256(Ansi256Color(indexed::ACCENT))),
-            },
-            Level::Truecolor => Self {
-                title: fg(rgb_color(rgb::TITLE)),
-                heading: fg(rgb_color(rgb::HEADING)),
-                accent: fg(rgb_color(rgb::ACCENT)),
-            },
+        Self {
+            title: style::color(level, rgb::TITLE, indexed::TITLE),
+            heading: style::color(level, rgb::HEADING, indexed::HEADING),
+            accent: style::color(level, rgb::ACCENT, indexed::ACCENT),
         }
     }
 
     fn title(&self, text: &str) -> String {
-        paint(self.title, text)
+        style::paint(self.title, text)
     }
 
     fn heading(&self, text: &str) -> String {
-        paint(self.heading, text)
+        style::paint(self.heading, text)
     }
 
     fn accent(&self, text: &str) -> String {
-        paint(self.accent, text)
+        style::paint(self.accent, text)
     }
 }
 
 /// Print the help screen to standard output.
 pub fn print() {
-    let text = render(level());
+    let text = render(style::level());
     let mut stdout = anstream::stdout();
-    let _ = stdout.write_all(text.as_bytes());
-    let _ = stdout.flush();
-}
-
-fn fg(color: Color) -> Style {
-    Style::new().fg_color(Some(color))
-}
-
-fn rgb_color((red, green, blue): (u8, u8, u8)) -> Color {
-    Color::Rgb(RgbColor(red, green, blue))
-}
-
-fn paint(style: Style, text: &str) -> String {
-    if style.is_plain() {
-        return text.to_owned();
-    }
-    let mut out = String::new();
-    let _ = write!(out, "{}{text}{}", style.render(), style.render_reset());
-    out
-}
-
-fn level() -> Level {
-    let enabled = if anstyle_query::no_color() {
-        false
-    } else if anstyle_query::clicolor_force() {
-        true
-    } else {
-        anstyle_query::clicolor().unwrap_or_else(anstyle_query::term_supports_color)
-    };
-    if !enabled {
-        return Level::None;
-    }
-    if anstyle_query::truecolor() {
-        Level::Truecolor
-    } else {
-        Level::Indexed
-    }
+    let _ = std::io::Write::write_all(&mut stdout, text.as_bytes());
+    let _ = std::io::Write::flush(&mut stdout);
 }
 
 fn render(level: Level) -> String {
@@ -258,13 +200,16 @@ fn render(level: Level) -> String {
     let mut out = String::new();
     out.push_str(&palette.title(ABOUT));
     out.push_str("\n\n");
-    let _ = writeln!(out, "{} {USAGE}", palette.heading("Usage:"));
-    out.push('\n');
+    out.push_str(&palette.heading("Usage:"));
+    out.push(' ');
+    out.push_str(USAGE);
+    out.push_str("\n\n");
     for (index, section) in SECTIONS.iter().enumerate() {
         if index > 0 {
             out.push('\n');
         }
-        let _ = writeln!(out, "{}", palette.heading(&format!("{}:", section.heading)));
+        out.push_str(&palette.heading(&format!("{}:", section.heading)));
+        out.push('\n');
         for entry in section.entries {
             push_row(&mut out, &palette, entry, width);
         }
@@ -295,7 +240,7 @@ fn push_row(out: &mut String, palette: &Palette, entry: &Entry, width: usize) {
             }
             out.push_str(&palette.accent(value.name));
             if value.default {
-                out.push_str("(default)");
+                out.push_str(&palette.accent("(default)"));
             }
         }
         out.push(']');
