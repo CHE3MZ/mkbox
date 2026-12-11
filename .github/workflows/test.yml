@@ -70,7 +70,7 @@ jobs:
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File crates/mkbox-windows/src/mkbox-setup.ps1 install -MkboxExe "$env:GITHUB_WORKSPACE\target\debug\mkbox.exe"
       - name: account feature checks
         run: cargo test -p mkbox-cli --test feature_windows -- --ignored
-      - name: restricted runner
-        run: cargo test -p mkbox-cli --test restricted_runner
+      - name: account free tier checks
+        run: cargo test -p mkbox-cli --test restricted
       - name: privileged windows tests (account spawn, fence roundtrip)
         run: cargo test -p mkbox-windows -- --ignored
