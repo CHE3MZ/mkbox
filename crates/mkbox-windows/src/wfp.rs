@@ -418,11 +418,13 @@ fn add_filter(
     conditions: &mut [FWPM_FILTER_CONDITION0],
 ) -> io::Result<()> {
     let mut weight = if permit { W_PERMIT } else { W_BLOCK };
+    let mut name = wide("mkbox");
+    let mut description = wide("mkbox egress fence filter");
     let filter = FWPM_FILTER0 {
         filterKey: key,
         displayData: FWPM_DISPLAY_DATA0 {
-            name: ptr::null_mut(),
-            description: ptr::null_mut(),
+            name: name.as_mut_ptr(),
+            description: description.as_mut_ptr(),
         },
         flags: FWPM_FILTER_FLAG_PERSISTENT,
         providerKey: ptr::null_mut(),
@@ -583,6 +585,18 @@ mod tests {
     #[test]
     fn the_fence_has_a_permit_and_block_per_layer() {
         assert_eq!(filter_count(), 4);
+    }
+
+    #[test]
+    #[ignore = "installs WFP filters; run elevated"]
+    fn the_fence_installs_and_uninstalls() {
+        let range = super::DEFAULT_PROXY_PORT_RANGE;
+        super::install_for_account(range, false).expect("install the fence");
+        assert!(super::is_installed().expect("query the fence"));
+        assert_eq!(super::installed_range(), Some(range));
+        let removed = super::uninstall().expect("remove the fence");
+        assert!(removed >= 1);
+        assert_eq!(super::installed_range(), None);
     }
 
     #[test]
