@@ -107,7 +107,11 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           archive="mkbox-${TARGET}.tar.gz"
-          tar -czf "dist/${archive}" -C "target/${TARGET}/release" mkbox -C "$GITHUB_WORKSPACE" LICENSE README.md
+          binaries=(mkbox)
+          if [ -f "target/${TARGET}/release/mkbox-linux-apply" ]; then
+            binaries+=(mkbox-linux-apply)
+          fi
+          tar -czf "dist/${archive}" -C "target/${TARGET}/release" "${binaries[@]}" -C "$GITHUB_WORKSPACE" LICENSE README.md
           if command -v sha256sum >/dev/null 2>&1; then
             (cd dist && sha256sum "$archive" > "$archive.sha256")
           else
@@ -183,6 +187,8 @@ jobs:
         with:
           cache: false
       - name: Publish
+        # Publishes every crate in dependency order: mkbox-core, mkbox-linux,
+        # mkbox-macos, mkbox-windows, mkbox-net, mkbox, and mkbox-cli.
         run: cargo publish --workspace --locked  # zizmor: ignore[use-trusted-publishing]
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

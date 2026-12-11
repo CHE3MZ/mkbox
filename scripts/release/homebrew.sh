@@ -50,6 +50,8 @@ class Mkbox < Formula
 
   def install
     bin.install "mkbox"
+    # The Linux backend runs this helper for its seccomp and Landlock layer.
+    bin.install "mkbox-linux-apply" if File.exist?("mkbox-linux-apply")
   end
 
   test do
