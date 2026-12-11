@@ -577,11 +577,91 @@ fn load_config(cli: &Cli) -> Result<Config, CliError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, CliError, DEFAULT_CONFIG, SetupAction, discover_in, run};
+    use super::{
+        BackendArg, Cli, CliError, DEFAULT_CONFIG, SetupAction, absolute_dir, config_path,
+        degraded_note, discover_in, report_violations, run, selection,
+    };
     use clap::Parser;
+    use mkbox::{BackendSelection, Config, DegradedReason, Violation, ViolationAction};
+    use std::path::{Path, PathBuf};
 
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("args should parse")
+    }
+
+    #[test]
+    fn parses_every_option() {
+        let cli = parse(&[
+            "mkbox", "-v", "-b", "standard", "-c", "x.yml", "-d", "/tmp", "-p", "p1", "-t", "5",
+            "-j", "--id", "tool", "--pty", "echo", "hi",
+        ]);
+        assert!(cli.verbose);
+        assert_eq!(cli.backend, Some(BackendArg::Standard));
+        assert_eq!(cli.config, Some(PathBuf::from("x.yml")));
+        assert_eq!(cli.dir, Some(PathBuf::from("/tmp")));
+        assert_eq!(cli.profile.as_deref(), Some("p1"));
+        assert_eq!(cli.timeout, Some(5));
+        assert!(cli.json);
+        assert_eq!(cli.id.as_deref(), Some("tool"));
+        assert!(cli.pty);
+    }
+
+    #[test]
+    fn the_backend_flag_beats_the_config() {
+        let cli = parse(&["mkbox", "-b", "psec", "echo"]);
+        assert_eq!(selection(&cli, &Config::default()), BackendSelection::Psec);
+        let cli = parse(&["mkbox", "echo"]);
+        assert_eq!(selection(&cli, &Config::default()), BackendSelection::Auto);
+    }
+
+    #[test]
+    fn the_degraded_note_names_the_proxy() {
+        assert!(degraded_note(DegradedReason::NetworkProxyOnly).contains("proxy"));
+    }
+
+    #[test]
+    fn violations_warn_or_fail() {
+        let violation = Violation {
+            host: "h".to_owned(),
+            port: 80,
+            reason: "denied".to_owned(),
+            id: Some("tool".to_owned()),
+        };
+        assert!(report_violations(std::slice::from_ref(&violation), ViolationAction::Warn).is_ok());
+        assert!(
+            report_violations(std::slice::from_ref(&violation), ViolationAction::Error).is_err()
+        );
+        assert!(report_violations(&[], ViolationAction::Error).is_ok());
+    }
+
+    #[test]
+    fn absolute_dir_keeps_and_resolves_paths() {
+        let absolute = std::env::temp_dir();
+        assert_eq!(absolute_dir(Some(&absolute)), absolute);
+        assert!(absolute_dir(Some(Path::new("sub"))).is_absolute());
+    }
+
+    #[test]
+    fn config_path_uses_the_flag_or_the_default() {
+        let cli = parse(&["mkbox", "-c", "custom.yml", "echo"]);
+        assert_eq!(config_path(&cli), PathBuf::from("custom.yml"));
+        assert_eq!(
+            config_path(&parse(&["mkbox", "echo"])),
+            PathBuf::from("mkbox.yml")
+        );
+    }
+
+    #[test]
+    fn a_runner_without_a_command_is_a_usage_error() {
+        assert!(matches!(
+            run(&parse(&["mkbox", "--runner"])),
+            Err(CliError::Usage(_))
+        ));
+    }
+
+    #[test]
+    fn health_prints_text_without_json() {
+        assert!(run(&parse(&["mkbox", "--health"])).is_ok());
     }
 
     #[test]

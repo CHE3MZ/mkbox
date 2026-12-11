@@ -505,6 +505,34 @@ mod tests {
     }
 
     #[test]
+    fn a_cleared_environment_block_keeps_only_overrides() {
+        let block = environment_block(&[("ONLY".to_owned(), "1".to_owned())], &[], true);
+        let text = String::from_utf16_lossy(&block);
+        assert!(text.contains("ONLY=1"));
+        assert!(!text.contains("SystemRoot="));
+    }
+
+    #[test]
+    fn a_command_line_quotes_only_where_needed() {
+        assert_eq!(
+            super::build_command_line("cmd", &["/C".to_owned(), "exit 7".to_owned()]),
+            "cmd /C \"exit 7\""
+        );
+        assert_eq!(
+            super::build_command_line("prog", &["a b".to_owned()]),
+            "prog \"a b\""
+        );
+        assert_eq!(
+            super::build_command_line("prog", &[String::new()]),
+            "prog \"\""
+        );
+        assert_eq!(
+            super::build_command_line("prog", &["a\"b".to_owned()]),
+            "prog \"a\\\"b\""
+        );
+    }
+
+    #[test]
     fn the_sandbox_account_can_run_a_process() {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
         let cwd = std::path::Path::new(&root).join("System32");

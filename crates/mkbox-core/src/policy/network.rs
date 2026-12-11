@@ -305,7 +305,8 @@ impl fmt::Display for IpCidr {
 
 #[cfg(test)]
 mod tests {
-    use super::{DomainRule, NetworkPolicy};
+    use super::{DomainRule, IpCidr, NetworkPolicy};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::path::PathBuf;
 
     fn rule(value: &str) -> DomainRule {
@@ -412,5 +413,52 @@ mod tests {
             ..NetworkPolicy::default()
         };
         assert!(policy.validate().is_err());
+    }
+
+    #[test]
+    fn an_ipv4_cidr_matches_only_its_family_and_range() {
+        let range: IpCidr = "10.0.0.0/8".parse().expect("cidr");
+        assert!(range.contains(IpAddr::V4(Ipv4Addr::new(10, 255, 255, 255))));
+        assert!(!range.contains(IpAddr::V4(Ipv4Addr::new(11, 0, 0, 1))));
+        assert!(!range.contains(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert_eq!(range.to_string(), "10.0.0.0/8");
+    }
+
+    #[test]
+    fn an_ipv6_cidr_matches_only_its_family_and_range() {
+        let range: IpCidr = "2001:db8::/32".parse().expect("cidr");
+        assert!(range.contains("2001:db8::1".parse::<IpAddr>().expect("addr")));
+        assert!(!range.contains("2001:db9::1".parse::<IpAddr>().expect("addr")));
+    }
+
+    #[test]
+    fn a_zero_prefix_matches_the_whole_family() {
+        let range: IpCidr = "0.0.0.0/0".parse().expect("cidr");
+        assert!(range.contains(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+        assert!(!range.contains(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn a_bare_address_is_a_host_route() {
+        let range: IpCidr = "192.168.1.5".parse().expect("cidr");
+        assert!(range.contains(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5))));
+        assert!(!range.contains(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 6))));
+    }
+
+    #[test]
+    fn bad_cidrs_are_rejected() {
+        for value in ["10.0.0.0/33", "not-an-ip", "10.0.0.0/x", "2001:db8::/129"] {
+            assert!(
+                value.parse::<IpCidr>().is_err(),
+                "expected {value:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn cidr_new_rejects_an_oversized_prefix() {
+        assert!(IpCidr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 33).is_none());
+        assert!(IpCidr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 32).is_some());
+        assert!(IpCidr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 128).is_some());
     }
 }

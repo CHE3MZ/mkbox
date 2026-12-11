@@ -51,3 +51,20 @@ pub struct PreparedCommand {
     /// Whether the launcher starts from an empty environment.
     pub clear_env: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Command;
+
+    #[test]
+    fn a_new_command_has_no_environment_changes() {
+        let command = Command::new("echo");
+        assert_eq!(command.program, "echo");
+        assert_eq!(command.args, Vec::<String>::new());
+        assert!(command.cwd.as_os_str().is_empty());
+        assert!(command.id.is_none());
+        assert_eq!(command.env, Vec::<(String, String)>::new());
+        assert_eq!(command.env_remove, Vec::<String>::new());
+        assert!(!command.clear_env);
+    }
+}

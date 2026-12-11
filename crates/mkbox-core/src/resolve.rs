@@ -258,4 +258,82 @@ mod tests {
         let resolved = resolve_filesystem(&policy, &context).expect("resolve should succeed");
         assert_eq!(resolved.deny_read.len(), 1);
     }
+
+    #[test]
+    fn a_root_entry_stays_the_root() {
+        let policy = FilesystemPolicy {
+            allow_write: vec![PathEntry::all()],
+            ..FilesystemPolicy::default()
+        };
+        let resolved = resolve_filesystem(&policy, &context("/work", None)).expect("resolve");
+        assert_eq!(resolved.allow_write, vec![PathEntry::All]);
+    }
+
+    #[test]
+    fn a_dot_literal_resolves_to_the_workdir() {
+        let policy = FilesystemPolicy {
+            allow_write: vec![PathEntry::literal(".")],
+            ..FilesystemPolicy::default()
+        };
+        let resolved = resolve_filesystem(&policy, &context("/work", None)).expect("resolve");
+        assert_eq!(resolved.allow_write, vec![PathEntry::literal("/work")]);
+    }
+
+    #[test]
+    fn a_relative_literal_joins_the_workdir() {
+        let policy = FilesystemPolicy {
+            allow_write: vec![PathEntry::literal("sub/dir")],
+            ..FilesystemPolicy::default()
+        };
+        let resolved = resolve_filesystem(&policy, &context("/work", None)).expect("resolve");
+        assert_eq!(
+            resolved.allow_write,
+            vec![PathEntry::literal(PathBuf::from("/work").join("sub/dir"))]
+        );
+    }
+
+    #[test]
+    fn a_tilde_expands_to_the_home() {
+        let policy = FilesystemPolicy {
+            deny_read: vec![PathEntry::literal("~/.ssh")],
+            ..FilesystemPolicy::default()
+        };
+        let resolved =
+            resolve_filesystem(&policy, &context("/work", Some("/home/u"))).expect("resolve");
+        assert_eq!(
+            resolved.deny_read,
+            vec![PathEntry::literal(PathBuf::from("/home/u").join(".ssh"))]
+        );
+    }
+
+    #[test]
+    fn a_tilde_without_a_home_is_rejected() {
+        let policy = FilesystemPolicy {
+            deny_read: vec![PathEntry::literal("~/.ssh")],
+            ..FilesystemPolicy::default()
+        };
+        assert!(resolve_filesystem(&policy, &context("/work", None)).is_err());
+    }
+
+    #[test]
+    fn a_pattern_without_a_wildcard_is_taken_literally() {
+        let policy = FilesystemPolicy {
+            deny_read: vec![PathEntry::glob("sub/dir")],
+            ..FilesystemPolicy::default()
+        };
+        let resolved = resolve_filesystem(&policy, &context("/work", None)).expect("resolve");
+        assert_eq!(
+            resolved.deny_read,
+            vec![PathEntry::literal(PathBuf::from("/work").join("sub/dir"))]
+        );
+    }
+
+    #[test]
+    fn a_bad_glob_is_rejected() {
+        let policy = FilesystemPolicy {
+            deny_read: vec![PathEntry::glob("[")],
+            ..FilesystemPolicy::default()
+        };
+        assert!(resolve_filesystem(&policy, &context("/work", None)).is_err());
+    }
 }

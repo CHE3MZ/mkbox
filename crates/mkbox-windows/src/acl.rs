@@ -402,8 +402,23 @@ fn wide_path(path: &Path) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sid, contains, grant, remove};
+    use super::{Sid, contains, grant, grant_exact, remove};
     use windows_sys::Win32::Foundation::GENERIC_ALL;
+
+    #[test]
+    fn the_current_user_sid_stringifies() {
+        let sid = Sid::current_user().expect("current user SID");
+        assert!(sid.to_string().expect("string").starts_with("S-1-5-"));
+    }
+
+    #[test]
+    fn an_exact_grant_is_recorded() {
+        let sid = random_sid();
+        let directory = tempdir();
+        grant_exact(&directory, &sid, GENERIC_ALL).expect("grant");
+        assert!(contains(&directory, &sid).expect("read"));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 
     #[test]
     fn an_access_entry_can_be_added_and_removed() {

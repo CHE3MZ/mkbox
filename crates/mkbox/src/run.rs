@@ -794,3 +794,24 @@ mod tests {
         assert_eq!(status.code(), Some(3));
     }
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+mod sink_tests {
+    use super::violation_sink;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_violation_sink_records_each_refusal() {
+        let store = Arc::new(Mutex::new(Vec::new()));
+        let sink = violation_sink(&store, Some("tool".to_owned()));
+        sink("denied.example", 443, mkbox_net::DenyReason::Denied);
+        sink("blocked.example", 80, mkbox_net::DenyReason::NotAllowed);
+        let list = store.lock().expect("lock");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].host, "denied.example");
+        assert_eq!(list[0].port, 443);
+        assert_eq!(list[0].reason, "denied");
+        assert_eq!(list[0].id.as_deref(), Some("tool"));
+        assert_eq!(list[1].reason, "not-allowed");
+    }
+}
