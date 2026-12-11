@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+
+version: '3'
+
+tasks:
+  platform-test-macos:
+    desc: Build and run the macOS feature tests in a Tart VM
+    cmds:
+      - cmd: sh scripts/tasks/platform-test-macos.sh
