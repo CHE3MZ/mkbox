@@ -598,7 +598,22 @@ fn spawn_windows(
     proxy_port: Option<u16>,
     violations: Arc<Mutex<Vec<Violation>>>,
 ) -> Result<SandboxedProcess> {
-    let _ = options;
+    if resolution.tier == Tier::WindowsElevated {
+        let configured = options.windows.proxy_port_range;
+        match mkbox_windows::wfp::installed_range() {
+            Some(installed) if installed == configured => {}
+            Some(installed) => {
+                return Err(SandboxError::InvalidPolicy(format!(
+                    "the configured proxy range {configured:?} does not match the installed fence {installed:?}; re-run --setup"
+                )));
+            }
+            None => {
+                return Err(SandboxError::InvalidPolicy(
+                    "the egress fence has no recorded proxy range; re-run --setup".to_owned(),
+                ));
+            }
+        }
+    }
     let mut env = command.env.clone();
     if let Some(port) = proxy_port {
         let url = format!("http://127.0.0.1:{port}");

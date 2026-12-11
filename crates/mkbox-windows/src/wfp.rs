@@ -13,7 +13,7 @@
 use std::io;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_ARRAY16, FWP_BYTE_ARRAY16_TYPE, FWP_BYTE_BLOB,
     FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_MATCH_RANGE, FWP_RANGE_TYPE,
@@ -28,6 +28,10 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 };
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::{GetSecurityDescriptorLength, PSECURITY_DESCRIPTOR};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegSetValueExW,
+};
 use windows_sys::core::GUID;
 
 /// The proxy port range the permit opens by default.
@@ -98,7 +102,126 @@ pub fn install(sid: &str, port_range: (u16, u16), allow_loopback: bool) -> io::R
     let engine = Engine::open()?;
     transact(&engine, |engine| {
         install_in(engine, &descriptor, port_range, allow_loopback)
-    })
+    })?;
+    record_range(port_range)?;
+    Ok(())
+}
+
+/// The proxy port range the installed fence was created for.
+///
+/// `--setup` records this when it installs the fence, so a run can refuse a
+/// configuration whose range the fence does not permit.
+#[must_use]
+pub fn installed_range() -> Option<(u16, u16)> {
+    let subkey = wide(RANGE_SUBKEY);
+    let name = wide(RANGE_VALUE);
+    let mut size = 0u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut size,
+        )
+    };
+    if status != ERROR_SUCCESS || size < 4 {
+        return None;
+    }
+    let mut buffer = vec![0u16; (size as usize / 2) + 1];
+    let mut size = u32::try_from(buffer.len() * 2).unwrap_or(u32::MAX);
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &raw mut size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let length = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    let text = String::from_utf16_lossy(&buffer[..length]);
+    let (low, high) = text.split_once('-')?;
+    Some((low.parse().ok()?, high.parse().ok()?))
+}
+
+const RANGE_SUBKEY: &str = "SOFTWARE\\mkbox";
+const RANGE_VALUE: &str = "ProxyPortRange";
+
+fn record_range(range: (u16, u16)) -> io::Result<()> {
+    let subkey = wide(RANGE_SUBKEY);
+    let name = wide(RANGE_VALUE);
+    let text = wide(&format!("{}-{}", range.0, range.1));
+    let mut key: HKEY = ptr::null_mut();
+    let mut disposition = 0u32;
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            0,
+            ptr::null_mut(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            ptr::null(),
+            &raw mut key,
+            &raw mut disposition,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status.cast_signed()));
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(text.as_ptr().cast::<u8>(), text.len() * 2) };
+    let status = unsafe {
+        RegSetValueExW(
+            key,
+            name.as_ptr(),
+            0,
+            REG_SZ,
+            bytes.as_ptr(),
+            u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+        )
+    };
+    unsafe { RegCloseKey(key) };
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status.cast_signed()));
+    }
+    Ok(())
+}
+
+fn clear_range() {
+    let subkey = wide(RANGE_SUBKEY);
+    let name = wide(RANGE_VALUE);
+    let mut key: HKEY = ptr::null_mut();
+    let mut disposition = 0u32;
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            0,
+            ptr::null_mut(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            ptr::null(),
+            &raw mut key,
+            &raw mut disposition,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        unsafe {
+            RegDeleteValueW(key, name.as_ptr());
+            RegCloseKey(key);
+        }
+    }
 }
 
 /// Install the fence for the provisioned sandbox account.
@@ -121,7 +244,9 @@ pub fn install_for_account(port_range: (u16, u16), allow_loopback: bool) -> io::
 /// removed.
 pub fn uninstall() -> io::Result<usize> {
     let engine = Engine::open()?;
-    transact(&engine, uninstall_in)
+    let removed = transact(&engine, uninstall_in)?;
+    clear_range();
+    Ok(removed)
 }
 
 /// Whether the block filter is present.
