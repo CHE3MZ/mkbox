@@ -122,6 +122,7 @@ impl Config {
             },
             windows: WindowsOptions {
                 proxy_port_range: self.windows.proxy_range(),
+                logon_with_profile: self.windows.logon_with_profile,
             },
         }
     }
@@ -354,6 +355,15 @@ pub struct WindowsConfig {
     /// The proxy port range the setup installed the fence for.
     #[serde(default = "default_proxy_range")]
     pub proxy_port_range: [u16; 2],
+    /// The local account the elevated tier provisions and logs on as.
+    #[serde(default = "default_sandbox_account")]
+    pub account: String,
+    /// Load the sandbox account's profile for the elevated launch.
+    ///
+    /// Off by default so the launch neither creates nor loads a profile
+    /// directory.
+    #[serde(default)]
+    pub logon_with_profile: bool,
 }
 
 impl Default for WindowsConfig {
@@ -361,6 +371,8 @@ impl Default for WindowsConfig {
         Self {
             tier: WindowsTier::default(),
             proxy_port_range: default_proxy_range(),
+            account: default_sandbox_account(),
+            logon_with_profile: false,
         }
     }
 }
@@ -371,6 +383,11 @@ impl WindowsConfig {
     pub fn proxy_range(&self) -> (u16, u16) {
         (self.proxy_port_range[0], self.proxy_port_range[1])
     }
+}
+
+/// The default sandbox account name.
+fn default_sandbox_account() -> String {
+    "mkbox-sandbox".to_owned()
 }
 
 /// The Windows tier a config asks for.
@@ -706,6 +723,23 @@ mod tests {
             vec!["com.apple.system.logger".to_owned()]
         );
         assert_eq!(options.windows.proxy_port_range, (60090, 60100));
+    }
+
+    #[test]
+    fn windows_account_and_profile_options_round_trip() {
+        let config = parse(
+            r#"{
+                "version": 1,
+                "windows": { "account": "custom-sandbox", "logon_with_profile": true }
+            }"#,
+        );
+        assert_eq!(config.windows.account, "custom-sandbox");
+        assert!(config.windows.logon_with_profile);
+        assert!(config.backend_options().windows.logon_with_profile);
+
+        let default = parse(r#"{"version": 1}"#);
+        assert_eq!(default.windows.account, "mkbox-sandbox");
+        assert!(!default.windows.logon_with_profile);
     }
 
     #[test]

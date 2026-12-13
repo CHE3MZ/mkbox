@@ -655,6 +655,7 @@ fn spawn_windows(
             &command.env_remove,
             command.clear_env,
             &command.cwd,
+            options.windows.logon_with_profile,
         )
     }
     .map_err(|error| SandboxError::Spawn(format!("could not run {}: {error}", command.program)))?;

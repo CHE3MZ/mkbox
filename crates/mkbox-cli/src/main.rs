@@ -215,7 +215,7 @@ enum CliError {
 fn run(cli: &Cli) -> Result<(), CliError> {
     match selected_action(cli)? {
         Some(Action::Health) => health(cli),
-        Some(Action::Setup(action)) => setup(action),
+        Some(Action::Setup(action)) => setup(cli, action),
         Some(Action::Fence(action)) => fence(action),
         Some(Action::Init) => init(cli),
         None => run_command(cli),
@@ -295,17 +295,19 @@ fn health(cli: &Cli) -> Result<(), CliError> {
 }
 
 #[cfg(windows)]
-fn setup(action: SetupAction) -> Result<(), CliError> {
+fn setup(cli: &Cli, action: SetupAction) -> Result<(), CliError> {
+    let account = load_config(cli)?.windows.account;
     let action = match action {
         SetupAction::Install => mkbox::SetupAction::Install,
         SetupAction::Uninstall => mkbox::SetupAction::Uninstall,
     };
-    mkbox::setup(action).map_err(|error| CliError::Setup(format!("setup failed: {error}")))
+    mkbox::setup(action, &account)
+        .map_err(|error| CliError::Setup(format!("setup failed: {error}")))
 }
 
 #[cfg(not(windows))]
 #[allow(clippy::unnecessary_wraps)]
-fn setup(_action: SetupAction) -> Result<(), CliError> {
+fn setup(_cli: &Cli, _action: SetupAction) -> Result<(), CliError> {
     println!("nothing to set up on this platform");
     Ok(())
 }

@@ -2,13 +2,14 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('install', 'uninstall')]
     [string]$Action,
-    [string]$MkboxExe = ''
+    [string]$MkboxExe = '',
+    [string]$AccountName = 'mkbox-sandbox'
 )
 
 $ErrorActionPreference = 'Stop'
 
-$SandboxUser = 'mkbox-sandbox'
-$SandboxGroup = 'mkbox-sandbox-users'
+$SandboxUser = $AccountName
+$SandboxGroup = "$AccountName-users"
 $StateKey = 'HKLM:\SOFTWARE\mkbox'
 
 function Assert-Administrator {

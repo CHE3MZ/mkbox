@@ -23,8 +23,8 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessWithLogonW,
-    GetExitCodeProcess, GetProcessId, INFINITE, PROCESS_INFORMATION, ResumeThread,
-    STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+    GetExitCodeProcess, GetProcessId, INFINITE, LOGON_WITH_PROFILE, PROCESS_INFORMATION,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
 };
 
 use crate::acl::Sid;
@@ -140,7 +140,9 @@ impl Drop for SandboxProcess {
 ///
 /// The account and password come from the setup script. The policy is stamped
 /// onto the account SID, then the process starts suspended on a private
-/// desktop, joins a kill-on-close job object, and resumes.
+/// desktop, joins a kill-on-close job object, and resumes. `with_profile`
+/// loads the account's profile for the launch; it is off by default so the
+/// launch does not create a profile directory.
 ///
 /// # Errors
 ///
@@ -156,6 +158,7 @@ pub fn spawn(
     env_remove: &[String],
     clear_env: bool,
     cwd: &Path,
+    with_profile: bool,
 ) -> io::Result<SandboxProcess> {
     let credentials = credentials::read()?;
     let sid = Sid::from_account(&credentials.user)?;
@@ -174,6 +177,7 @@ pub fn spawn(
         write,
         &credentials,
         &mut desktop,
+        with_profile,
     );
     unsafe { CloseHandle(write) };
     let (process, job) = launched?;
@@ -212,7 +216,7 @@ pub fn run_as_sandbox(
     args: &[String],
     cwd: &Path,
 ) -> io::Result<u32> {
-    let mut process = spawn(filesystem, program, args, &[], &[], false, cwd)?;
+    let mut process = spawn(filesystem, program, args, &[], &[], false, cwd, false)?;
     Ok(process.wait()?.code().unwrap_or(1).cast_unsigned())
 }
 
@@ -343,6 +347,7 @@ fn launch(
     output: HANDLE,
     credentials: &SandboxCredentials,
     desktop: &mut PrivateDesktop,
+    with_profile: bool,
 ) -> io::Result<(HANDLE, HANDLE)> {
     let command_line = build_command_line(program, args);
     let mut command: Vec<u16> = command_line
@@ -382,7 +387,7 @@ fn launch(
             user.as_ptr(),
             ptr::null(),
             password.as_ptr(),
-            LOGON_FLAGS,
+            logon_flags(with_profile),
             ptr::null(),
             command.as_mut_ptr(),
             CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
@@ -406,12 +411,14 @@ fn launch(
     Ok((info.hProcess, job))
 }
 
-/// Log on without loading the account profile.
+/// The logon flags for the account launch.
 ///
-/// The logon flags for the account launch. Leaving the profile off keeps the
-/// account from creating or loading a profile directory: the target runs with
-/// the environment mkbox builds, and nothing persists between runs.
-const LOGON_FLAGS: u32 = 0;
+/// Without the profile flag the account is not given a profile directory: the
+/// target runs with the environment mkbox builds and nothing persists between
+/// runs.
+fn logon_flags(with_profile: bool) -> u32 {
+    if with_profile { LOGON_WITH_PROFILE } else { 0 }
+}
 
 /// Read and execute rights for the working directory.
 const READ_EXECUTE: u32 = 0x0012_00A0 | 0x0012_0089;
@@ -551,11 +558,12 @@ mod tests {
         let args = vec!["/C".to_owned(), "echo mkbox-capture".to_owned()];
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
         let cwd = std::path::Path::new(&root).join("System32");
-        let mut process = match super::spawn(&filesystem, "cmd", &args, &[], &[], false, &cwd) {
-            Ok(process) => process,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-            Err(error) => panic!("the sandbox process failed to start: {error}"),
-        };
+        let mut process =
+            match super::spawn(&filesystem, "cmd", &args, &[], &[], false, &cwd, false) {
+                Ok(process) => process,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                Err(error) => panic!("the sandbox process failed to start: {error}"),
+            };
         let mut output = process.take_output().expect("output reader");
         let mut text = String::new();
         std::io::Read::read_to_string(&mut output, &mut text).expect("read output");
@@ -637,6 +645,7 @@ mod tests {
             &[],
             false,
             &system32(),
+            false,
         ) {
             Ok(process) => process,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -647,6 +656,15 @@ mod tests {
             !profile.exists(),
             "the account launch created a profile at {}",
             profile.display()
+        );
+    }
+
+    #[test]
+    fn the_logon_flags_follow_the_option() {
+        assert_eq!(super::logon_flags(false), 0);
+        assert_eq!(
+            super::logon_flags(true),
+            windows_sys::Win32::System::Threading::LOGON_WITH_PROFILE
         );
     }
 

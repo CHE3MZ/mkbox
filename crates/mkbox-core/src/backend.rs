@@ -53,12 +53,19 @@ pub struct MacosOptions {
 pub struct WindowsOptions {
     /// The proxy port range the fence permits.
     pub proxy_port_range: (u16, u16),
+    /// Load the sandbox account's profile for the elevated launch.
+    ///
+    /// Off by default so the launch neither creates nor loads a profile
+    /// directory. Turn it on when a sandboxed program needs `HKCU` or the
+    /// per-user shell folders.
+    pub logon_with_profile: bool,
 }
 
 impl Default for WindowsOptions {
     fn default() -> Self {
         Self {
             proxy_port_range: (60080, 60089),
+            logon_with_profile: false,
         }
     }
 }
