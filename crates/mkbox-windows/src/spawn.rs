@@ -23,8 +23,8 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessWithLogonW,
-    GetExitCodeProcess, GetProcessId, INFINITE, LOGON_WITH_PROFILE, PROCESS_INFORMATION,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+    GetExitCodeProcess, GetProcessId, INFINITE, PROCESS_INFORMATION, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
 };
 
 use crate::acl::Sid;
@@ -382,7 +382,7 @@ fn launch(
             user.as_ptr(),
             ptr::null(),
             password.as_ptr(),
-            LOGON_WITH_PROFILE,
+            LOGON_FLAGS,
             ptr::null(),
             command.as_mut_ptr(),
             CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
@@ -405,6 +405,13 @@ fn launch(
     }
     Ok((info.hProcess, job))
 }
+
+/// Log on without loading the account profile.
+///
+/// The logon flags for the account launch. Leaving the profile off keeps the
+/// account from creating or loading a profile directory: the target runs with
+/// the environment mkbox builds, and nothing persists between runs.
+const LOGON_FLAGS: u32 = 0;
 
 /// Read and execute rights for the working directory.
 const READ_EXECUTE: u32 = 0x0012_00A0 | 0x0012_0089;
@@ -607,6 +614,40 @@ mod tests {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => panic!("the sandbox process failed to start: {error}"),
         }
+    }
+
+    #[test]
+    fn the_account_launch_creates_no_user_profile() {
+        let Ok(credentials) = crate::credentials::read() else {
+            return;
+        };
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+        let profile = std::path::PathBuf::from(format!("{drive}\\Users")).join(&credentials.user);
+        if profile.exists() {
+            // A profile is already present, so a clean check is not possible.
+            return;
+        }
+
+        let args = vec!["/C".to_owned(), "exit 0".to_owned()];
+        let mut process = match super::spawn(
+            &FilesystemPolicy::default(),
+            "cmd",
+            &args,
+            &[],
+            &[],
+            false,
+            &system32(),
+        ) {
+            Ok(process) => process,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("the sandbox process failed to start: {error}"),
+        };
+        let _ = process.wait();
+        assert!(
+            !profile.exists(),
+            "the account launch created a profile at {}",
+            profile.display()
+        );
     }
 
     #[test]
