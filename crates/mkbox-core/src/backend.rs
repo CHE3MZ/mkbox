@@ -75,10 +75,16 @@ impl Default for WindowsOptions {
 pub enum Selection {
     /// Pick the strongest backend the host supports and the policy allows.
     Auto,
-    /// The standard backend for the platform, falling back within that platform.
-    Standard,
+    /// The Linux bubblewrap backend, and nothing else.
+    Bwrap,
+    /// The macOS seatbelt backend, and nothing else.
+    Seatbelt,
     /// The Windows PSEC backend, and nothing else.
     Psec,
+    /// The provisioned Windows account with the kernel network fence.
+    Elevated,
+    /// The account-free Windows backend, with proxy only egress.
+    Restricted,
 }
 
 /// The operating system mkbox is running on.
@@ -251,9 +257,10 @@ impl Tier {
 
 /// Choose a backend for the policy.
 ///
-/// `Auto` tries the strongest available backend first and keeps the first one
-/// that can enforce the policy. An explicit [`Selection::Standard`] or
-/// [`Selection::Psec`] never falls back to a different backend.
+/// [`Selection::Auto`] tries the strongest available backend first and keeps the
+/// first one that can enforce the policy. Every other selection names one
+/// backend and never falls back: it fails when that backend does not belong to
+/// this operating system or is not available here.
 ///
 /// The account-free Windows restricted tier is the one exception to a full
 /// match: it can enforce writes and control egress through the proxy, but it
@@ -263,9 +270,9 @@ impl Tier {
 ///
 /// # Errors
 ///
-/// Returns [`SandboxError::BackendRejected`] when PSEC was asked for on a host
-/// that cannot run it, and [`SandboxError::Unsatisfiable`] when no candidate
-/// can enforce the policy.
+/// Returns [`SandboxError::BackendRejected`] when an explicit backend was asked
+/// for on a host that cannot run it, and [`SandboxError::Unsatisfiable`] when no
+/// candidate can enforce the policy.
 pub fn resolve(
     selection: Selection,
     platform: Platform,
@@ -309,27 +316,47 @@ fn candidates(
     platform: Platform,
     availability: Availability,
 ) -> Result<Vec<Tier>> {
-    match (selection, platform) {
-        (Selection::Auto | Selection::Standard, Platform::Linux) => Ok(vec![Tier::LinuxBwrap]),
-        (Selection::Auto | Selection::Standard, Platform::Macos) => Ok(vec![Tier::MacosSeatbelt]),
-        (Selection::Auto, Platform::Windows) => Ok(windows_auto_order(availability)),
-        (Selection::Standard, Platform::Windows) => {
-            if availability.elevated_provisioned {
+    match selection {
+        Selection::Auto => Ok(match platform {
+            Platform::Linux => vec![Tier::LinuxBwrap],
+            Platform::Macos => vec![Tier::MacosSeatbelt],
+            Platform::Windows => windows_auto_order(availability),
+        }),
+        Selection::Bwrap => match platform {
+            Platform::Linux => Ok(vec![Tier::LinuxBwrap]),
+            _ => Err(rejected("bwrap", "it is only available on Linux")),
+        },
+        Selection::Seatbelt => match platform {
+            Platform::Macos => Ok(vec![Tier::MacosSeatbelt]),
+            _ => Err(rejected("seatbelt", "it is only available on macOS")),
+        },
+        Selection::Psec => match platform {
+            Platform::Windows if availability.psec => Ok(vec![Tier::WindowsPsec]),
+            Platform::Windows => Err(rejected("psec", "PSEC is not available on this host")),
+            _ => Err(rejected("psec", "it is only available on Windows")),
+        },
+        Selection::Elevated => match platform {
+            Platform::Windows if availability.elevated_provisioned => {
                 Ok(vec![Tier::WindowsElevated])
-            } else {
-                Ok(vec![Tier::WindowsRestricted])
             }
-        }
-        (Selection::Psec, Platform::Windows) => {
-            if availability.psec {
-                Ok(vec![Tier::WindowsPsec])
-            } else {
-                Err(SandboxError::BackendRejected("psec".to_owned()))
-            }
-        }
-        (Selection::Psec, Platform::Linux | Platform::Macos) => {
-            Err(SandboxError::BackendRejected("psec".to_owned()))
-        }
+            Platform::Windows => Err(rejected(
+                "elevated",
+                "the sandbox account has not been provisioned, run setup first",
+            )),
+            _ => Err(rejected("elevated", "it is only available on Windows")),
+        },
+        Selection::Restricted => match platform {
+            Platform::Windows => Ok(vec![Tier::WindowsRestricted]),
+            _ => Err(rejected("restricted", "it is only available on Windows")),
+        },
+    }
+}
+
+/// A rejected explicit backend choice.
+fn rejected(backend: &str, reason: &str) -> SandboxError {
+    SandboxError::BackendRejected {
+        backend: backend.to_owned(),
+        reason: reason.to_owned(),
     }
 }
 
@@ -357,6 +384,7 @@ mod tests {
         Availability, DegradedReason, NetworkEnforcement, Platform, PolicyRequirements,
         SandboxCapabilities, Selection, Tier, resolve,
     };
+    use crate::error::SandboxError;
     use crate::policy::SandboxPolicy;
     use crate::policy::filesystem::{FilesystemPolicy, PathEntry};
 
@@ -388,9 +416,9 @@ mod tests {
     }
 
     #[test]
-    fn macos_standard_uses_seatbelt() {
+    fn macos_seatbelt_selection_uses_seatbelt() {
         let resolution = resolve(
-            Selection::Standard,
+            Selection::Seatbelt,
             Platform::Macos,
             Availability::default(),
             &SandboxPolicy::default(),
@@ -492,27 +520,72 @@ mod tests {
     }
 
     #[test]
-    fn windows_standard_uses_restricted_when_unprovisioned() {
+    fn windows_restricted_selection_uses_restricted() {
         let resolution = resolve(
-            Selection::Standard,
+            Selection::Restricted,
             Platform::Windows,
             Availability::default(),
             &SandboxPolicy::default(),
         )
-        .expect("windows standard should resolve");
+        .expect("windows should resolve");
         assert_eq!(resolution.tier, Tier::WindowsRestricted);
     }
 
     #[test]
-    fn psec_on_linux_is_rejected() {
-        let error = resolve(
-            Selection::Psec,
+    fn linux_bwrap_selection_uses_bubblewrap() {
+        let resolution = resolve(
+            Selection::Bwrap,
             Platform::Linux,
             Availability::default(),
             &SandboxPolicy::default(),
         )
-        .expect_err("psec is windows only");
-        assert!(error.to_string().contains("psec"));
+        .expect("linux should resolve");
+        assert_eq!(resolution.tier, Tier::LinuxBwrap);
+    }
+
+    #[test]
+    fn windows_elevated_selection_uses_elevated_when_provisioned() {
+        let availability = Availability {
+            psec: false,
+            elevated_provisioned: true,
+        };
+        let resolution = resolve(
+            Selection::Elevated,
+            Platform::Windows,
+            availability,
+            &SandboxPolicy::default(),
+        )
+        .expect("provisioned windows should resolve");
+        assert_eq!(resolution.tier, Tier::WindowsElevated);
+    }
+
+    #[test]
+    fn explicit_backends_are_rejected_on_the_wrong_platform() {
+        let cases = [
+            (Selection::Bwrap, Platform::Windows),
+            (Selection::Bwrap, Platform::Macos),
+            (Selection::Seatbelt, Platform::Linux),
+            (Selection::Seatbelt, Platform::Windows),
+            (Selection::Psec, Platform::Linux),
+            (Selection::Psec, Platform::Macos),
+            (Selection::Elevated, Platform::Linux),
+            (Selection::Elevated, Platform::Macos),
+            (Selection::Restricted, Platform::Linux),
+            (Selection::Restricted, Platform::Macos),
+        ];
+        for (selection, platform) in cases {
+            let error = resolve(
+                selection,
+                platform,
+                Availability::default(),
+                &SandboxPolicy::default(),
+            )
+            .expect_err("a wrong platform backend must be rejected");
+            assert!(
+                matches!(error, SandboxError::BackendRejected { .. }),
+                "{selection:?} on {platform:?} gave {error}"
+            );
+        }
     }
 
     #[test]
@@ -525,6 +598,18 @@ mod tests {
         )
         .expect_err("psec needs support");
         assert!(error.to_string().contains("psec"));
+    }
+
+    #[test]
+    fn elevated_without_provisioning_is_rejected() {
+        let error = resolve(
+            Selection::Elevated,
+            Platform::Windows,
+            Availability::default(),
+            &SandboxPolicy::default(),
+        )
+        .expect_err("elevated needs provisioning");
+        assert!(error.to_string().contains("elevated"));
     }
 
     #[test]

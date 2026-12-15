@@ -27,18 +27,27 @@ pub enum BackendName {
     /// Pick the strongest backend the host supports.
     #[default]
     Auto,
-    /// The standard backend for the platform.
-    Standard,
+    /// The Linux bubblewrap backend.
+    Bwrap,
+    /// The macOS seatbelt backend.
+    Seatbelt,
     /// The Windows PSEC backend.
     Psec,
+    /// The provisioned Windows account.
+    Elevated,
+    /// The account-free Windows backend.
+    Restricted,
 }
 
 impl From<BackendName> for Selection {
     fn from(name: BackendName) -> Self {
         match name {
             BackendName::Auto => Selection::Auto,
-            BackendName::Standard => Selection::Standard,
+            BackendName::Bwrap => Selection::Bwrap,
+            BackendName::Seatbelt => Selection::Seatbelt,
             BackendName::Psec => Selection::Psec,
+            BackendName::Elevated => Selection::Elevated,
+            BackendName::Restricted => Selection::Restricted,
         }
     }
 }
@@ -348,8 +357,8 @@ pub struct MacosConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowsConfig {
-    /// The tier to use. Consulted under `auto` and `standard`; never overrides
-    /// an explicit `psec`.
+    /// The tier to use. Consulted under `auto`; never overrides an explicit
+    /// backend.
     #[serde(default)]
     pub tier: WindowsTier,
     /// The proxy port range the setup installed the fence for.
@@ -749,12 +758,24 @@ mod tests {
             Selection::Auto
         );
         assert_eq!(
-            parse(r#"{"version": 1, "backend": "standard"}"#).selection(),
-            Selection::Standard
+            parse(r#"{"version": 1, "backend": "bwrap"}"#).selection(),
+            Selection::Bwrap
+        );
+        assert_eq!(
+            parse(r#"{"version": 1, "backend": "seatbelt"}"#).selection(),
+            Selection::Seatbelt
         );
         assert_eq!(
             parse(r#"{"version": 1, "backend": "psec"}"#).selection(),
             Selection::Psec
+        );
+        assert_eq!(
+            parse(r#"{"version": 1, "backend": "elevated"}"#).selection(),
+            Selection::Elevated
+        );
+        assert_eq!(
+            parse(r#"{"version": 1, "backend": "restricted"}"#).selection(),
+            Selection::Restricted
         );
     }
 }

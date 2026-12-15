@@ -149,18 +149,27 @@ struct Cli {
 enum BackendArg {
     /// Pick the strongest backend the host supports.
     Auto,
-    /// The standard backend for the platform.
-    Standard,
+    /// The Linux bubblewrap backend.
+    Bwrap,
+    /// The macOS seatbelt backend.
+    Seatbelt,
     /// The Windows PSEC backend.
     Psec,
+    /// The provisioned Windows account.
+    Elevated,
+    /// The account-free Windows backend.
+    Restricted,
 }
 
 impl From<BackendArg> for BackendSelection {
     fn from(value: BackendArg) -> Self {
         match value {
             BackendArg::Auto => Self::Auto,
-            BackendArg::Standard => Self::Standard,
+            BackendArg::Bwrap => Self::Bwrap,
+            BackendArg::Seatbelt => Self::Seatbelt,
             BackendArg::Psec => Self::Psec,
+            BackendArg::Elevated => Self::Elevated,
+            BackendArg::Restricted => Self::Restricted,
         }
     }
 }
@@ -588,11 +597,11 @@ mod tests {
     #[test]
     fn parses_every_option() {
         let cli = parse(&[
-            "mkbox", "-v", "-b", "standard", "-c", "x.yml", "-d", "/tmp", "-p", "p1", "-t", "5",
-            "-j", "--id", "tool", "--pty", "echo", "hi",
+            "mkbox", "-v", "-b", "bwrap", "-c", "x.yml", "-d", "/tmp", "-p", "p1", "-t", "5", "-j",
+            "--id", "tool", "--pty", "echo", "hi",
         ]);
         assert!(cli.verbose);
-        assert_eq!(cli.backend, Some(BackendArg::Standard));
+        assert_eq!(cli.backend, Some(BackendArg::Bwrap));
         assert_eq!(cli.config, Some(PathBuf::from("x.yml")));
         assert_eq!(cli.dir, Some(PathBuf::from("/tmp")));
         assert_eq!(cli.profile.as_deref(), Some("p1"));

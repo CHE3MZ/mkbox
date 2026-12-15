@@ -50,5 +50,5 @@ fn psec_without_support_is_rejected() {
         &BackendOptions::default(),
     )
     .expect_err("psec needs host support");
-    assert!(matches!(error, SandboxError::BackendRejected(_)));
+    assert!(matches!(error, SandboxError::BackendRejected { .. }));
 }

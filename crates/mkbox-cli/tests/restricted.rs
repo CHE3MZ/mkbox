@@ -10,7 +10,8 @@ use std::process::{Command, Output};
 const BIN: &str = env!("CARGO_BIN_EXE_mkbox");
 
 /// A policy whose only writable path is the `allowed` subdirectory.
-const CONFIG: &str = "version: 1\nbackend: standard\nwindows:\n  tier: restricted\nfilesystem:\n  allow_write:\n    - \"allowed\"\n";
+const CONFIG: &str =
+    "version: 1\nbackend: restricted\nfilesystem:\n  allow_write:\n    - \"allowed\"\n";
 
 #[test]
 fn the_account_free_tier_runs_without_provisioning() {

@@ -31,8 +31,13 @@ pub enum SandboxError {
     },
 
     /// An explicit backend choice cannot run, so mkbox refuses to downgrade.
-    #[error("backend {0} was requested but cannot run here")]
-    BackendRejected(String),
+    #[error("backend {backend} was requested but cannot run here: {reason}")]
+    BackendRejected {
+        /// The backend that was requested.
+        backend: String,
+        /// Why it cannot run here.
+        reason: String,
+    },
 
     /// The operating system failed to start the process.
     #[error("failed to start the sandboxed process: {0}")]
@@ -77,6 +82,18 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "backend windows-elevated is unavailable: run setup first",
+        );
+    }
+
+    #[test]
+    fn backend_rejected_names_the_backend_and_reason() {
+        let error = SandboxError::BackendRejected {
+            backend: "bwrap".to_owned(),
+            reason: "it is only available on Linux".to_owned(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "backend bwrap was requested but cannot run here: it is only available on Linux",
         );
     }
 
