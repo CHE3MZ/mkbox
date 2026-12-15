@@ -83,14 +83,7 @@ pub fn plan(policy: &FilesystemPolicy) -> io::Result<Vec<(PathBuf, Action)>> {
 /// Returns the operating system error when a path cannot be read or written,
 /// and the same error as [`plan`] when a glob was not resolved.
 pub fn apply(policy: &FilesystemPolicy, sid: &Sid) -> io::Result<()> {
-    for (path, action) in plan(policy)? {
-        if action.deny() {
-            deny(&path, sid, action.rights())?;
-        } else {
-            grant(&path, sid, action.rights())?;
-        }
-    }
-    Ok(())
+    apply_actions(plan(policy)?, sid)
 }
 
 /// Apply only the write rules of a policy to `sid`.
@@ -104,11 +97,29 @@ pub fn apply(policy: &FilesystemPolicy, sid: &Sid) -> io::Result<()> {
 /// Returns the operating system error when a path cannot be read or written,
 /// and the same error as [`plan`] when a glob was not resolved.
 pub fn apply_writes(policy: &FilesystemPolicy, sid: &Sid) -> io::Result<()> {
-    for (path, action) in plan(policy)? {
-        match action {
-            Action::GrantWrite => grant(&path, sid, action.rights())?,
-            Action::DenyWrite => deny(&path, sid, action.rights())?,
-            Action::GrantRead | Action::DenyRead => {}
+    let writes = plan(policy)?
+        .into_iter()
+        .filter(|(_, action)| matches!(action, Action::GrantWrite | Action::DenyWrite))
+        .collect();
+    apply_actions(writes, sid)
+}
+
+/// Apply access changes, skipping entries whose path no longer exists.
+///
+/// A path that is gone has nothing to grant or deny, so a stale policy entry
+/// does not stop the run. Every other error still propagates.
+fn apply_actions(actions: Vec<(PathBuf, Action)>, sid: &Sid) -> io::Result<()> {
+    for (path, action) in actions {
+        let result = if action.deny() {
+            deny(&path, sid, action.rights())
+        } else {
+            grant(&path, sid, action.rights())
+        };
+        if let Err(error) = result {
+            if error.kind() == io::ErrorKind::NotFound {
+                continue;
+            }
+            return Err(error);
         }
     }
     Ok(())
@@ -136,7 +147,7 @@ fn drive_roots() -> Vec<PathBuf> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Action, apply, plan};
+    use super::{Action, apply, apply_writes, plan};
     use crate::acl::{Sid, contains};
     use mkbox_core::{FilesystemPolicy, PathEntry};
 
@@ -213,6 +224,21 @@ mod tests {
         assert!(contains(&work, &sid).expect("read work"));
         assert!(contains(&secret, &sid).expect("read secret"));
         assert!(!contains(&untouched, &sid).expect("read untouched"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn applying_a_policy_skips_missing_paths() {
+        let sid = synthetic_sid();
+        let root = tempdir();
+        let filesystem = FilesystemPolicy {
+            allow_write: vec![PathEntry::literal(root.join("missing-write"))],
+            deny_write: vec![PathEntry::literal(root.join("missing-deny"))],
+            deny_read: vec![PathEntry::literal(root.join("missing-read"))],
+            ..FilesystemPolicy::default()
+        };
+        apply(&filesystem, &sid).expect("missing paths should be skipped");
+        apply_writes(&filesystem, &sid).expect("missing paths should be skipped");
         let _ = std::fs::remove_dir_all(&root);
     }
 

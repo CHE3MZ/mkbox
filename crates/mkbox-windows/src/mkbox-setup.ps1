@@ -61,6 +61,14 @@ function Install-Sandbox {
 }
 
 function Uninstall-Sandbox {
+    # Remove any profile an older install left behind, before the account goes.
+    Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalPath -like "*\$SandboxUser" -or $_.LocalPath -like "*\$SandboxUser.*" } |
+        ForEach-Object { Remove-CimInstance -Force -ErrorAction SilentlyContinue }
+    Get-ChildItem -Path (Join-Path $env:SystemDrive 'Users') -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq $SandboxUser -or $_.Name -like "$SandboxUser.*" } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+
     if (Get-LocalUser -Name $SandboxUser -ErrorAction SilentlyContinue) {
         Remove-LocalUser -Name $SandboxUser
     }
@@ -69,6 +77,8 @@ function Uninstall-Sandbox {
     }
     Remove-Item -Path $StateKey -Recurse -Force -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name $SandboxUser -ErrorAction SilentlyContinue
+    # Remove the per-user state: the setup script and the capability SID file.
+    Remove-Item -Path (Join-Path $env:LOCALAPPDATA 'mkbox') -Recurse -Force -ErrorAction SilentlyContinue
     Write-Host "mkbox: sandbox account '$SandboxUser' removed."
 }
 

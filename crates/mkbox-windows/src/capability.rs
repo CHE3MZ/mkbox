@@ -24,7 +24,7 @@ const STORE: &str = "cap-sid";
 /// Returns the operating system error when the store cannot be read or written,
 /// or when a random SID cannot be generated.
 pub fn current() -> io::Result<Sid> {
-    let path = store_path()?;
+    let path = store_path();
     if let Ok(text) = std::fs::read_to_string(&path)
         && let Ok(sid) = Sid::from_string(text.trim())
     {
@@ -35,10 +35,11 @@ pub fn current() -> io::Result<Sid> {
     Ok(sid)
 }
 
-fn store_path() -> io::Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is not set"))?;
-    Ok(PathBuf::from(base).join("mkbox").join(STORE))
+fn store_path() -> PathBuf {
+    // Fall back to the temp directory so a missing profile directory does not
+    // stop the account-free tier.
+    let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+    base.join("mkbox").join(STORE)
 }
 
 fn write(path: &Path, sid: &Sid) -> io::Result<()> {

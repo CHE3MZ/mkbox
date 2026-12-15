@@ -89,8 +89,8 @@ pub fn validate_port_range(range: (u16, u16)) -> io::Result<()> {
 
 /// Install the fence for `sid` under the default sublayer.
 ///
-/// Idempotent: a filter that already exists is left in place, and the fixed
-/// keys make a repeat install a no-op. Requires an administrator.
+/// Replaces any earlier fence, so a changed account or port range takes effect.
+/// The fixed keys make the call safe to repeat. Requires an administrator.
 ///
 /// # Errors
 ///
@@ -100,6 +100,9 @@ pub fn install(sid: &str, port_range: (u16, u16), allow_loopback: bool) -> io::R
     validate_port_range(port_range)?;
     let descriptor = security_descriptor(sid)?;
     let engine = Engine::open()?;
+    // Drop any earlier fence first, in its own transaction, so the new filters
+    // go into a clean sublayer.
+    transact(&engine, uninstall_in)?;
     transact(&engine, |engine| {
         install_in(engine, &descriptor, port_range, allow_loopback)
     })?;
