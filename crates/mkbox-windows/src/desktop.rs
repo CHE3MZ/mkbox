@@ -127,4 +127,10 @@ mod tests {
         let mut desktop = PrivateDesktop::create().expect("create the private desktop");
         assert!(!desktop.startup_desktop().is_null());
     }
+
+    #[test]
+    fn the_current_window_station_can_be_granted() {
+        let sid = crate::acl::Sid::current_user().expect("current user");
+        super::grant_on_window_station(&sid).expect("grant on the window station");
+    }
 }

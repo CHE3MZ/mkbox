@@ -86,6 +86,12 @@ mod tests {
     use super::current;
 
     #[test]
+    fn a_fresh_capability_sid_is_random_and_valid() {
+        let sid = super::random().expect("a random sid");
+        assert!(sid.to_string().expect("string").starts_with("S-1-5-21-"));
+    }
+
+    #[test]
     fn the_capability_sid_is_stable() {
         let first = current().expect("a capability sid");
         let second = current().expect("the same capability sid");
