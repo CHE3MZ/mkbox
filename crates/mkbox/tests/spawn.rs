@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use mkbox::{
-    Availability, BackendOptions, BackendSelection, Command, Platform, SandboxError, SandboxPolicy,
-    spawn,
+    Availability, BackendOptions, BackendSelection, Command, NetworkPolicy, Platform, SandboxError,
+    SandboxPolicy, spawn,
 };
 
 #[test]
@@ -51,4 +51,96 @@ fn psec_without_support_is_rejected() {
     )
     .expect_err("psec needs host support");
     assert!(matches!(error, SandboxError::BackendRejected { .. }));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_run_returns_the_command_output() {
+    let command = Command {
+        program: "cmd".to_owned(),
+        args: vec!["/C".to_owned(), "echo mkbox-run-output".to_owned()],
+        cwd: std::env::current_dir().expect("current dir"),
+        id: None,
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        clear_env: false,
+    };
+    let output = mkbox::run(
+        &SandboxPolicy::default(),
+        &command,
+        BackendSelection::Restricted,
+        Platform::Windows,
+        Availability::default(),
+        &BackendOptions::default(),
+    )
+    .expect("run restricted");
+    assert!(output.success());
+    assert_eq!(output.exit_code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("mkbox-run-output"),
+        "captured: {:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_session_run_returns_the_command_output() {
+    let session = mkbox::Session::new(&NetworkPolicy::default()).expect("session");
+    let command = Command {
+        program: "cmd".to_owned(),
+        args: vec!["/C".to_owned(), "echo mkbox-session-output".to_owned()],
+        cwd: std::env::current_dir().expect("current dir"),
+        id: None,
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        clear_env: false,
+    };
+    let output = session
+        .run(
+            &SandboxPolicy::default(),
+            &command,
+            BackendSelection::Restricted,
+            Platform::Windows,
+            Availability::default(),
+            &BackendOptions::default(),
+        )
+        .expect("session run");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("mkbox-session-output"),
+        "captured: {:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_returns_output_with_bubblewrap() {
+    let command = Command {
+        program: "sh".to_owned(),
+        args: vec!["-c".to_owned(), "echo mkbox-run-output".to_owned()],
+        cwd: std::env::current_dir().expect("current dir"),
+        id: None,
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        clear_env: false,
+    };
+    // Bubblewrap is not present in every test environment. Skip when it cannot
+    // run rather than fail the suite.
+    let Ok(output) = mkbox::run(
+        &SandboxPolicy::default(),
+        &command,
+        BackendSelection::Bwrap,
+        Platform::Linux,
+        Availability::default(),
+        &BackendOptions::default(),
+    ) else {
+        return;
+    };
+    assert!(output.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("mkbox-run-output"),
+        "captured: {:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }

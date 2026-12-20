@@ -22,6 +22,6 @@ pub use mkbox_core::{
 pub use mkbox_windows::{SetupAction, setup};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use run::Session;
-pub use run::{SandboxedProcess, availability, run_unsandboxed, spawn};
+pub use run::{Output, SandboxedProcess, availability, run, run_unsandboxed, spawn};
 #[cfg(windows)]
 pub use run::{install_fence, uninstall_fence};

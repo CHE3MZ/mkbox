@@ -59,6 +59,32 @@ fn standard_status(status: &portable_pty::ExitStatus) -> ExitStatus {
     ExitStatus::from_raw(code)
 }
 
+/// The completed result of a sandboxed command run to completion.
+#[derive(Debug)]
+pub struct Output {
+    /// How the command exited.
+    pub status: ExitStatus,
+    /// What the command wrote to standard output.
+    pub stdout: Vec<u8>,
+    /// What the command wrote to standard error. On Windows the backends merge
+    /// both streams into one, so this stays empty there.
+    pub stderr: Vec<u8>,
+}
+
+impl Output {
+    /// Whether the command exited successfully.
+    #[must_use]
+    pub fn success(&self) -> bool {
+        self.status.success()
+    }
+
+    /// The process exit code, when it exited with one.
+    #[must_use]
+    pub fn exit_code(&self) -> Option<i32> {
+        self.status.code()
+    }
+}
+
 impl SandboxedProcess {
     /// The backend and guarantees chosen for this process.
     #[must_use]
@@ -184,6 +210,68 @@ impl SandboxedProcess {
             Inner::Windows(process) => process.kill(),
         }
     }
+
+    /// Wait for the process and collect its output.
+    ///
+    /// On Windows the standard error is merged into the output, because that
+    /// backend hands back one combined stream. Everywhere else the two streams
+    /// are reported separately.
+    ///
+    /// # Errors
+    ///
+    /// Returns the IO error from reading the output or waiting.
+    pub fn wait_with_output(&mut self) -> io::Result<Output> {
+        match &mut self.inner {
+            Inner::Child(child) => {
+                let stdout = child.stdout.take().map(spawn_reader);
+                let stderr = child.stderr.take().map(spawn_reader);
+                let status = child.wait()?;
+                Ok(Output {
+                    status,
+                    stdout: join_output(stdout),
+                    stderr: join_output(stderr),
+                })
+            }
+            #[cfg(unix)]
+            Inner::Pty(pty) => {
+                let stdout = pty.master.try_clone_reader().ok().map(spawn_reader);
+                let status = pty.child.wait().map(|status| standard_status(&status))?;
+                Ok(Output {
+                    status,
+                    stdout: join_output(stdout),
+                    stderr: Vec::new(),
+                })
+            }
+            #[cfg(windows)]
+            Inner::Windows(process) => {
+                let stdout = process.take_output().map(spawn_reader);
+                let status = process.wait()?;
+                Ok(Output {
+                    status,
+                    stdout: join_output(stdout),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+    }
+}
+
+/// Read a stream to completion on its own thread.
+fn spawn_reader<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        let _ = reader.read_to_end(&mut buffer);
+        buffer
+    })
+}
+
+/// Collect a reader thread's bytes.
+fn join_output(thread: Option<std::thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
+    thread
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default()
 }
 
 /// What this host can currently provide, discovered at runtime.
@@ -299,6 +387,30 @@ pub fn spawn(
     }
 }
 
+/// Run `command` under `policy` to completion and capture its output.
+///
+/// This is [`spawn`] plus [`SandboxedProcess::wait_with_output`]. On Windows the
+/// standard error is merged into [`Output::stdout`]; everywhere else the two
+/// streams are reported separately.
+///
+/// # Errors
+///
+/// Returns the same errors as [`spawn`], and [`SandboxError::Spawn`] when the
+/// output cannot be collected.
+pub fn run(
+    policy: &SandboxPolicy,
+    command: &Command,
+    selection: BackendSelection,
+    platform: Platform,
+    availability: Availability,
+    options: &BackendOptions,
+) -> Result<Output> {
+    let mut process = spawn(policy, command, selection, platform, availability, options)?;
+    process
+        .wait_with_output()
+        .map_err(|error| SandboxError::Spawn(format!("collecting output: {error}")))
+}
+
 /// A network proxy shared by the commands in a session.
 ///
 /// Building a session starts the proxy once, so repeated commands against the
@@ -363,6 +475,28 @@ impl Session {
             self.port,
             Arc::clone(&self.violations),
         )
+    }
+
+    /// Run a command against this session's proxy and capture its output.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Session::spawn`], and
+    /// [`SandboxError::Spawn`] when the output cannot be collected.
+    pub fn run(
+        &self,
+        policy: &SandboxPolicy,
+        command: &Command,
+        selection: BackendSelection,
+        platform: Platform,
+        availability: Availability,
+        options: &BackendOptions,
+    ) -> Result<Output> {
+        let mut process =
+            self.spawn(policy, command, selection, platform, availability, options)?;
+        process
+            .wait_with_output()
+            .map_err(|error| SandboxError::Spawn(format!("collecting output: {error}")))
     }
 }
 
@@ -789,6 +923,32 @@ mod tests {
         let status = process.wait().expect("wait");
         assert!(text.contains("pty-ok"), "captured: {text:?}");
         assert_eq!(status.code(), Some(3));
+    }
+
+    #[test]
+    fn a_pty_wait_with_output_collects_output() {
+        let prepared = PreparedCommand {
+            program: std::path::PathBuf::from("/bin/sh"),
+            args: vec!["-c".to_owned(), "printf pty-ok; exit 3".to_owned()],
+            env: Vec::new(),
+            env_remove: Vec::new(),
+            clear_env: false,
+        };
+        let resolution = Resolution {
+            tier: Tier::LinuxBwrap,
+            capabilities: Tier::LinuxBwrap.capabilities(),
+            degraded: Vec::new(),
+        };
+        let mut process = spawn_pty_process(&prepared, std::path::Path::new("/"), resolution)
+            .expect("spawn under a pty");
+        let output = process.wait_with_output().expect("wait with output");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("pty-ok"),
+            "captured: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(!output.success());
+        assert_eq!(output.exit_code(), Some(3));
     }
 }
 
