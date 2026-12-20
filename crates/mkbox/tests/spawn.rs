@@ -3,9 +3,11 @@
 use std::path::PathBuf;
 
 use mkbox::{
-    Availability, BackendOptions, BackendSelection, Command, NetworkPolicy, Platform, SandboxError,
-    SandboxPolicy, spawn,
+    Availability, BackendOptions, BackendSelection, Command, Platform, SandboxError, SandboxPolicy,
+    spawn,
 };
+#[cfg(windows)]
+use mkbox::NetworkPolicy;
 
 #[test]
 fn an_unsandboxed_command_runs() {
