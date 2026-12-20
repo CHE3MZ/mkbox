@@ -52,6 +52,10 @@ fn main() -> ExitCode {
             return exit_code(Some(error.exit_code()));
         }
     };
+    #[cfg(windows)]
+    if style::stdout_level() != style::Level::None || style::stderr_level() != style::Level::None {
+        let _ = anstyle_query::windows::enable_ansi_colors();
+    }
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Exit(status)) => exit_code(status.code()),
@@ -288,16 +292,23 @@ fn health(cli: &Cli) -> Result<(), CliError> {
         });
         println!("{payload}");
     } else {
-        println!("platform: {platform:?}");
-        println!("selection: {selection:?}");
-        println!("tier: {:?}", resolution.tier);
-        println!("network: {:?}", resolution.capabilities.network);
+        let theme = style::Theme::new(style::stdout_level());
+        println!("{}", theme.field("platform", &format!("{platform:?}")));
+        println!("{}", theme.field("selection", &format!("{selection:?}")));
+        println!("{}", theme.field("tier", &format!("{:?}", resolution.tier)));
         println!(
-            "needs provisioning: {}",
-            resolution.capabilities.needs_provisioning
+            "{}",
+            theme.field("network", &format!("{:?}", resolution.capabilities.network))
+        );
+        println!(
+            "{}",
+            theme.field(
+                "needs provisioning",
+                &resolution.capabilities.needs_provisioning.to_string()
+            )
         );
         for reason in &resolution.degraded {
-            println!("degraded: {reason:?}");
+            println!("{}", theme.field("degraded", &format!("{reason:?}")));
         }
     }
     Ok(())
@@ -317,7 +328,11 @@ fn setup(cli: &Cli, action: SetupAction) -> Result<(), CliError> {
 #[cfg(not(windows))]
 #[allow(clippy::unnecessary_wraps)]
 fn setup(_cli: &Cli, _action: SetupAction) -> Result<(), CliError> {
-    println!("nothing to set up on this platform");
+    let theme = style::Theme::new(style::stdout_level());
+    println!(
+        "{}",
+        style::paint(theme.muted, "nothing to set up on this platform")
+    );
     Ok(())
 }
 
@@ -333,7 +348,11 @@ fn fence(action: SetupAction) -> Result<(), CliError> {
 #[cfg(not(windows))]
 #[allow(clippy::unnecessary_wraps)]
 fn fence(_action: SetupAction) -> Result<(), CliError> {
-    println!("nothing to set up on this platform");
+    let theme = style::Theme::new(style::stdout_level());
+    println!(
+        "{}",
+        style::paint(theme.muted, "nothing to set up on this platform")
+    );
     Ok(())
 }
 
@@ -349,7 +368,12 @@ fn init(cli: &Cli) -> Result<(), CliError> {
         path: path.display().to_string(),
         source,
     })?;
-    println!("wrote {}", path.display());
+    let theme = style::Theme::new(style::stdout_level());
+    println!(
+        "{} {}",
+        style::paint(theme.success, "wrote"),
+        style::paint(theme.accent, &path.display().to_string())
+    );
     Ok(())
 }
 

@@ -1,14 +1,15 @@
 //! Colored one line notices on standard error.
 //!
 //! A notice reads `mkbox: (level) message`. `mkbox:` is bold white and the level
-//! word is colored: blue for info, yellow for warning, red for error. The level
-//! colors are the basic ANSI names, so they render on any terminal with color.
+//! word is colored: blue for info, yellow for warning, red for error. Every
+//! level picks its color from the shared [`crate::style::Theme`], so notices
+//! and the rest of the CLI read as one voice.
 
-use std::io::{IsTerminal, Write as _};
+use std::io::Write as _;
 
-use anstyle::AnsiColor;
+use anstyle::Style;
 
-use crate::style::{self, Level};
+use crate::style::{self, Level, Theme};
 
 /// How serious a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,12 +22,10 @@ pub enum Notice {
 impl Notice {
     /// Print `message` on standard error with this notice's tag.
     pub fn emit(self, message: &str) {
-        let level = style::level();
-        let color = level != Level::None
-            && (anstyle_query::clicolor_force() || std::io::stderr().is_terminal());
-        let line = self.render(if color { level } else { Level::None }, message);
+        let level = style::stderr_level();
+        let line = self.render(level, message);
         #[cfg(windows)]
-        if color {
+        if level != Level::None {
             let _ = anstyle_query::windows::enable_ansi_colors();
         }
         let _ = writeln!(std::io::stderr(), "{line}");
@@ -40,20 +39,18 @@ impl Notice {
         }
     }
 
-    fn color(self) -> AnsiColor {
+    fn style(self, theme: &Theme) -> Style {
         match self {
-            Self::Info => AnsiColor::BrightBlue,
-            Self::Warning => AnsiColor::BrightYellow,
-            Self::Error => AnsiColor::BrightRed,
+            Self::Info => theme.info,
+            Self::Warning => theme.warning,
+            Self::Error => theme.error,
         }
     }
 
     fn render(self, level: Level, message: &str) -> String {
-        let brand = style::paint(style::white_bold(level), "mkbox:");
-        let tag = style::paint(
-            style::basic(level, self.color()),
-            &format!("({})", self.word()),
-        );
+        let theme = Theme::new(level);
+        let brand = style::paint(theme.brand, "mkbox:");
+        let tag = style::paint(self.style(&theme), &format!("({})", self.word()));
         format!("{brand} {tag} {message}")
     }
 }

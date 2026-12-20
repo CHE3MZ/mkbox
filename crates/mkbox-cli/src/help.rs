@@ -5,30 +5,13 @@
 //! per heading. Colors come from [`crate::style`], which picks the exact values
 //! for the terminal's color level.
 
-use anstyle::Style;
-
-use crate::style::{self, Level};
+use crate::style::{self, Level, Theme};
 
 /// The one line description shown at the top of the help.
 pub const ABOUT: &str = "Run commands in a sandbox";
 
 /// The usage line under the description.
 const USAGE: &str = "mkbox [OPTIONS] <COMMAND>...";
-
-/// The exact colors, as 24 bit RGB.
-mod rgb {
-    pub const TITLE: (u8, u8, u8) = (0xE4, 0xE4, 0xE4);
-    pub const HEADING: (u8, u8, u8) = (0x23, 0xCF, 0x8A);
-    pub const ACCENT: (u8, u8, u8) = (0x29, 0xB9, 0xDD);
-}
-
-/// The nearest 256 color index for each color above, for terminals without true
-/// color.
-mod indexed {
-    pub const TITLE: u8 = 254;
-    pub const HEADING: u8 = 42;
-    pub const ACCENT: u8 = 38;
-}
 
 /// A possible value, shown as `[values: name(default), ...]`.
 struct Value {
@@ -168,51 +151,22 @@ const ACTIONS: Section = Section {
 
 const SECTIONS: [&Section; 2] = [&OPTIONS, &ACTIONS];
 
-/// The colors the screen is painted with.
-struct Palette {
-    title: Style,
-    heading: Style,
-    accent: Style,
-}
-
-impl Palette {
-    fn for_level(level: Level) -> Self {
-        Self {
-            title: style::color(level, rgb::TITLE, indexed::TITLE),
-            heading: style::color(level, rgb::HEADING, indexed::HEADING),
-            accent: style::color(level, rgb::ACCENT, indexed::ACCENT),
-        }
-    }
-
-    fn title(&self, text: &str) -> String {
-        style::paint(self.title, text)
-    }
-
-    fn heading(&self, text: &str) -> String {
-        style::paint(self.heading, text)
-    }
-
-    fn accent(&self, text: &str) -> String {
-        style::paint(self.accent, text)
-    }
-}
-
 /// Print the help screen to standard output.
 pub fn print() {
-    let text = render(style::level());
+    let text = render(style::stdout_level());
     let mut stdout = anstream::stdout();
     let _ = std::io::Write::write_all(&mut stdout, text.as_bytes());
     let _ = std::io::Write::flush(&mut stdout);
 }
 
 fn render(level: Level) -> String {
-    let palette = Palette::for_level(level);
+    let theme = Theme::new(level);
     let width = left_width();
 
     let mut out = String::new();
-    out.push_str(&palette.title(ABOUT));
+    out.push_str(&style::paint(theme.title, ABOUT));
     out.push_str("\n\n");
-    out.push_str(&palette.heading("Usage:"));
+    out.push_str(&style::paint(theme.heading, "Usage:"));
     out.push(' ');
     out.push_str(USAGE);
     out.push_str("\n\n");
@@ -220,10 +174,13 @@ fn render(level: Level) -> String {
         if index > 0 {
             out.push('\n');
         }
-        out.push_str(&palette.heading(&format!("{}:", section.heading)));
+        out.push_str(&style::paint(
+            theme.heading,
+            &format!("{}:", section.heading),
+        ));
         out.push('\n');
         for entry in section.entries {
-            push_row(&mut out, &palette, entry, width);
+            push_row(&mut out, &theme, entry, width);
         }
     }
     out
@@ -238,9 +195,9 @@ fn left_width() -> usize {
         .unwrap_or(0)
 }
 
-fn push_row(out: &mut String, palette: &Palette, entry: &Entry, width: usize) {
+fn push_row(out: &mut String, theme: &Theme, entry: &Entry, width: usize) {
     out.push_str("  ");
-    out.push_str(&palette.accent(entry.left));
+    out.push_str(&style::paint(theme.accent, entry.left));
     out.push_str(&" ".repeat(width - entry.left.len()));
     out.push_str("   ");
     out.push_str(entry.help);
@@ -250,9 +207,9 @@ fn push_row(out: &mut String, palette: &Palette, entry: &Entry, width: usize) {
             if index > 0 {
                 out.push_str(", ");
             }
-            out.push_str(&palette.accent(value.name));
+            out.push_str(&style::paint(theme.accent, value.name));
             if value.default {
-                out.push_str(&palette.accent("(default)"));
+                out.push_str(&style::paint(theme.accent, "(default)"));
             }
         }
         out.push(']');
