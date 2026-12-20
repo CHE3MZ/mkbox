@@ -30,7 +30,7 @@ use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptor
 use windows_sys::Win32::Security::{GetSecurityDescriptorLength, PSECURITY_DESCRIPTOR};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegSetValueExW,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows_sys::core::GUID;
 
@@ -205,18 +205,14 @@ fn clear_range() {
     let subkey = wide(RANGE_SUBKEY);
     let name = wide(RANGE_VALUE);
     let mut key: HKEY = ptr::null_mut();
-    let mut disposition = 0u32;
+    // Open without creating, so uninstalling an absent fence leaves no key.
     let status = unsafe {
-        RegCreateKeyExW(
+        RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
             subkey.as_ptr(),
             0,
-            ptr::null_mut(),
-            REG_OPTION_NON_VOLATILE,
             KEY_SET_VALUE,
-            ptr::null(),
             &raw mut key,
-            &raw mut disposition,
         )
     };
     if status == ERROR_SUCCESS {
