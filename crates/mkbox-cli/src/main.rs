@@ -79,6 +79,9 @@ fn exit_code(code: Option<i32>) -> ExitCode {
 const DEFAULT_CONFIG_NAME: &str = "mkbox.yml";
 /// The config file names mkbox looks for, in priority order.
 const CONFIG_CANDIDATES: [&str; 4] = ["mkbox.yml", "mkbox.yaml", ".mkbox.yml", ".mkbox.yaml"];
+/// The file names mkbox looks for in the per-user config directory, in
+/// priority order.
+const USER_CONFIG_CANDIDATES: [&str; 2] = ["config.yml", "config.yaml"];
 
 /// Run commands in a sandbox.
 #[derive(Debug, Parser)]
@@ -575,17 +578,28 @@ fn config_path(cli: &Cli) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_NAME))
 }
 
-fn discover_in(dir: &std::path::Path) -> Option<PathBuf> {
-    CONFIG_CANDIDATES
+fn discover_in(dir: &std::path::Path, candidates: &[&str]) -> Option<PathBuf> {
+    candidates
         .iter()
         .map(|name| dir.join(name))
         .find(|path| path.exists())
 }
 
+/// The per-user config directory: `$XDG_CONFIG_HOME/mkbox`, or
+/// `~/.config/mkbox` when `XDG_CONFIG_HOME` is not set.
+fn user_config_dir() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(xdg).join("mkbox"));
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(PathBuf::from(home).join(".config").join("mkbox"))
+}
+
 fn discover_config(cli: &Cli) -> Option<PathBuf> {
     cli.config
         .clone()
-        .or_else(|| discover_in(std::path::Path::new(".")))
+        .or_else(|| discover_in(std::path::Path::new("."), &CONFIG_CANDIDATES))
+        .or_else(|| user_config_dir().and_then(|dir| discover_in(&dir, &USER_CONFIG_CANDIDATES)))
 }
 
 fn load_config(cli: &Cli) -> Result<Config, CliError> {
@@ -607,8 +621,9 @@ fn load_config(cli: &Cli) -> Result<Config, CliError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BackendArg, Cli, CliError, DEFAULT_CONFIG, SetupAction, absolute_dir, config_path,
-        degraded_note, discover_in, report_violations, run, selection,
+        BackendArg, CONFIG_CANDIDATES, Cli, CliError, DEFAULT_CONFIG, SetupAction,
+        USER_CONFIG_CANDIDATES, absolute_dir, config_path, degraded_note, discover_in,
+        report_violations, run, selection,
     };
     use clap::Parser;
     use mkbox::{BackendSelection, Config, DegradedReason, Violation, ViolationAction};
@@ -785,9 +800,30 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         std::fs::write(dir.path().join(".mkbox.yml"), "version: 1\n").expect("write");
         std::fs::write(dir.path().join("mkbox.yaml"), "version: 1\n").expect("write");
-        assert_eq!(discover_in(dir.path()), Some(dir.path().join("mkbox.yaml")));
+        assert_eq!(
+            discover_in(dir.path(), &CONFIG_CANDIDATES),
+            Some(dir.path().join("mkbox.yaml"))
+        );
         std::fs::write(dir.path().join("mkbox.yml"), "version: 1\n").expect("write");
-        assert_eq!(discover_in(dir.path()), Some(dir.path().join("mkbox.yml")));
+        assert_eq!(
+            discover_in(dir.path(), &CONFIG_CANDIDATES),
+            Some(dir.path().join("mkbox.yml"))
+        );
+    }
+
+    #[test]
+    fn user_config_prefers_yml_over_yaml() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("config.yaml"), "version: 1\n").expect("write");
+        assert_eq!(
+            discover_in(dir.path(), &USER_CONFIG_CANDIDATES),
+            Some(dir.path().join("config.yaml"))
+        );
+        std::fs::write(dir.path().join("config.yml"), "version: 1\n").expect("write");
+        assert_eq!(
+            discover_in(dir.path(), &USER_CONFIG_CANDIDATES),
+            Some(dir.path().join("config.yml"))
+        );
     }
 
     #[test]
