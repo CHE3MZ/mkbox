@@ -17,6 +17,7 @@ pub enum Notice {
     Info,
     Warning,
     Error,
+    #[cfg(windows)]
     Success,
 }
 
@@ -37,6 +38,7 @@ impl Notice {
             Self::Info => "info",
             Self::Warning => "warning",
             Self::Error => "error",
+            #[cfg(windows)]
             Self::Success => "success",
         }
     }
@@ -46,6 +48,7 @@ impl Notice {
             Self::Info => theme.info,
             Self::Warning => theme.warning,
             Self::Error => theme.error,
+            #[cfg(windows)]
             Self::Success => theme.success,
         }
     }
@@ -77,6 +80,7 @@ mod tests {
             Notice::Error.render(Level::None, "bad"),
             "mkbox: (error) bad"
         );
+        #[cfg(windows)]
         assert_eq!(
             Notice::Success.render(Level::None, "done"),
             "mkbox: (success) done"
