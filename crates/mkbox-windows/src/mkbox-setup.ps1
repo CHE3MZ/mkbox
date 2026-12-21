@@ -57,7 +57,6 @@ function Install-Sandbox {
     New-ItemProperty -Path $StateKey -Name 'SandboxUser' -Value $SandboxUser -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $StateKey -Name 'SandboxPassword' -Value ([Convert]::ToBase64String($protected)) -PropertyType String -Force | Out-Null
 
-    Write-Host "mkbox: sandbox account '$SandboxUser' is ready."
 }
 
 function Uninstall-Sandbox {
@@ -79,7 +78,6 @@ function Uninstall-Sandbox {
     Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name $SandboxUser -ErrorAction SilentlyContinue
     # Remove the per-user state: the setup script and the capability SID file.
     Remove-Item -Path (Join-Path $env:LOCALAPPDATA 'mkbox') -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host "mkbox: sandbox account '$SandboxUser' removed."
 }
 
 function Revoke-RunnerAccess {

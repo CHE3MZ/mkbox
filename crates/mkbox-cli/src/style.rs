@@ -58,11 +58,7 @@ impl Theme {
     #[must_use]
     pub fn new(level: Level) -> Self {
         Self {
-            brand: if level == Level::None {
-                Style::new()
-            } else {
-                role(level, WHITE).bold()
-            },
+            brand: role(level, WHITE),
             title: role(level, TITLE),
             heading: role(level, GREEN),
             accent: role(level, ACCENT),

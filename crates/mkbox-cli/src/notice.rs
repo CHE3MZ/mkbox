@@ -1,9 +1,9 @@
 //! Colored one line notices on standard error.
 //!
-//! A notice reads `mkbox: (level) message`. `mkbox:` is bold white and the level
-//! word is colored: blue for info, yellow for warning, red for error. Every
-//! level picks its color from the shared [`crate::style::Theme`], so notices
-//! and the rest of the CLI read as one voice.
+//! A notice reads `mkbox: (level) message`. `mkbox:` is white and the level
+//! word is colored: blue for info, yellow for warning, red for error, green for
+//! success. Every level picks its color from the shared [`crate::style::Theme`],
+//! so notices and the rest of the CLI read as one voice.
 
 use std::io::Write as _;
 
@@ -17,6 +17,7 @@ pub enum Notice {
     Info,
     Warning,
     Error,
+    Success,
 }
 
 impl Notice {
@@ -36,6 +37,7 @@ impl Notice {
             Self::Info => "info",
             Self::Warning => "warning",
             Self::Error => "error",
+            Self::Success => "success",
         }
     }
 
@@ -44,6 +46,7 @@ impl Notice {
             Self::Info => theme.info,
             Self::Warning => theme.warning,
             Self::Error => theme.error,
+            Self::Success => theme.success,
         }
     }
 
@@ -73,6 +76,10 @@ mod tests {
         assert_eq!(
             Notice::Error.render(Level::None, "bad"),
             "mkbox: (error) bad"
+        );
+        assert_eq!(
+            Notice::Success.render(Level::None, "done"),
+            "mkbox: (success) done"
         );
     }
 

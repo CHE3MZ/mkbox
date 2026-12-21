@@ -41,6 +41,10 @@ network:
 "#;
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if style::stdout_level() != style::Level::None || style::stderr_level() != style::Level::None {
+        let _ = anstyle_query::windows::enable_ansi_colors();
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
@@ -48,14 +52,14 @@ fn main() -> ExitCode {
                 help::print();
                 return ExitCode::SUCCESS;
             }
-            let _ = error.print();
-            return exit_code(Some(error.exit_code()));
+            if error.kind() == ErrorKind::DisplayVersion {
+                println!("mkbox {}", mkbox::VERSION);
+                return ExitCode::SUCCESS;
+            }
+            Notice::Error.emit(&clap_message(&error));
+            return ExitCode::FAILURE;
         }
     };
-    #[cfg(windows)]
-    if style::stdout_level() != style::Level::None || style::stderr_level() != style::Level::None {
-        let _ = anstyle_query::windows::enable_ansi_colors();
-    }
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Exit(status)) => exit_code(status.code()),
@@ -68,6 +72,19 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Turn a clap parse error into a message without clap's own prefixes.
+fn clap_message(error: &clap::Error) -> String {
+    error
+        .to_string()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter(|line| !line.starts_with("For more information"))
+        .map(|line| line.strip_prefix("error: ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn exit_code(code: Option<i32>) -> ExitCode {
@@ -320,12 +337,18 @@ fn health(cli: &Cli) -> Result<(), CliError> {
 #[cfg(windows)]
 fn setup(cli: &Cli, action: SetupAction) -> Result<(), CliError> {
     let account = load_config(cli)?.windows.account;
-    let action = match action {
+    let message = match action {
+        SetupAction::Install => format!("sandbox account '{account}' is ready"),
+        SetupAction::Uninstall => format!("sandbox account '{account}' removed"),
+    };
+    let os_action = match action {
         SetupAction::Install => mkbox::SetupAction::Install,
         SetupAction::Uninstall => mkbox::SetupAction::Uninstall,
     };
-    mkbox::setup(action, &account)
-        .map_err(|error| CliError::Setup(format!("setup failed: {error}")))
+    mkbox::setup(os_action, &account)
+        .map_err(|error| CliError::Setup(format!("setup failed: {error}")))?;
+    Notice::Success.emit(&message);
+    Ok(())
 }
 
 #[cfg(not(windows))]
