@@ -353,6 +353,7 @@ fn health(cli: &Cli) -> Result<(), CliError> {
             "platform": format!("{platform:?}"),
             "selection": format!("{selection:?}"),
             "tier": format!("{:?}", resolution.tier),
+            "prerequisite": format!("{:?}", resolution.tier.prerequisite()),
             "degraded": resolution
                 .degraded
                 .iter()
@@ -371,6 +372,13 @@ fn health(cli: &Cli) -> Result<(), CliError> {
         println!("{}", theme.field("platform", &format!("{platform:?}")));
         println!("{}", theme.field("selection", &format!("{selection:?}")));
         println!("{}", theme.field("tier", &format!("{:?}", resolution.tier)));
+        println!(
+            "{}",
+            theme.field(
+                "prerequisite",
+                &format!("{:?}", resolution.tier.prerequisite())
+            )
+        );
         println!(
             "{}",
             theme.field("network", &format!("{:?}", resolution.capabilities.network))

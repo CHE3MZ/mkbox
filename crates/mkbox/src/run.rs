@@ -5,8 +5,8 @@ use std::process::{Child, ExitStatus};
 use std::sync::{Arc, Mutex};
 
 use mkbox_core::{
-    Availability, BackendOptions, BackendSelection, Command, NetworkPolicy, Platform, Resolution,
-    Result, SandboxError, SandboxPolicy, Tier, Violation, resolve,
+    Availability, BackendOptions, BackendSelection, Command, NetworkPolicy, Platform, Prerequisite,
+    Resolution, Result, SandboxError, SandboxPolicy, Tier, Violation, resolve,
 };
 
 /// A spawned sandboxed process.
@@ -290,6 +290,112 @@ pub fn availability() -> Availability {
     }
 }
 
+/// Check that the selected backend has what it needs on this host.
+///
+/// Returns an actionable error when a required tool or setup step is missing,
+/// before any proxy or sandbox process is started.
+///
+/// # Errors
+///
+/// Returns [`SandboxError::BackendUnavailable`] with the missing prerequisite.
+pub fn check_prerequisite(
+    tier: Tier,
+    availability: Availability,
+    options: &BackendOptions,
+) -> Result<()> {
+    match tier.prerequisite() {
+        Prerequisite::None => Ok(()),
+        Prerequisite::Bwrap => {
+            #[cfg(target_os = "linux")]
+            {
+                check_bwrap(options.linux.bwrap_path.as_ref())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = options;
+                Ok(())
+            }
+        }
+        Prerequisite::SandboxExec => {
+            if std::path::Path::new("/usr/bin/sandbox-exec").is_file() {
+                Ok(())
+            } else {
+                Err(SandboxError::BackendUnavailable {
+                    backend: "seatbelt".to_owned(),
+                    reason: "/usr/bin/sandbox-exec is missing, so seatbelt cannot run here"
+                        .to_owned(),
+                })
+            }
+        }
+        Prerequisite::Psec => {
+            if availability.psec {
+                Ok(())
+            } else {
+                Err(SandboxError::BackendUnavailable {
+                    backend: "psec".to_owned(),
+                    reason: "this Windows build does not provide the Process Security Environment APIs; use the restricted backend instead"
+                        .to_owned(),
+                })
+            }
+        }
+        Prerequisite::ElevatedSetup => {
+            if availability.elevated_provisioned {
+                Ok(())
+            } else {
+                Err(SandboxError::BackendUnavailable {
+                    backend: "elevated".to_owned(),
+                    reason: "the sandbox account and network fence are not set up; run 'mkbox --setup install' as administrator first"
+                        .to_owned(),
+                })
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_bwrap(configured: Option<&std::path::PathBuf>) -> Result<()> {
+    check_bwrap_in_path(configured, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+#[cfg(target_os = "linux")]
+fn check_bwrap_in_path(
+    configured: Option<&std::path::PathBuf>,
+    paths: &std::ffi::OsStr,
+) -> Result<()> {
+    if let Some(path) = configured {
+        if executable_file(path) {
+            return Ok(());
+        }
+        return Err(SandboxError::BackendUnavailable {
+            backend: "bwrap".to_owned(),
+            reason: format!(
+                "linux.bwrap_path points to '{}', which is not an executable file",
+                path.display()
+            ),
+        });
+    }
+    if executable_in_path(paths, "bwrap") {
+        return Ok(());
+    }
+    Err(SandboxError::BackendUnavailable {
+        backend: "bwrap".to_owned(),
+        reason: "bubblewrap is not installed. Install it with your package manager, for example 'apt install bubblewrap' or 'dnf install bubblewrap', or set linux.bwrap_path in the config"
+            .to_owned(),
+    })
+}
+
+#[cfg(unix)]
+fn executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(unix)]
+fn executable_in_path(paths: &std::ffi::OsStr, name: &str) -> bool {
+    std::env::split_paths(paths).any(|dir| executable_file(&dir.join(name)))
+}
+
 /// Install the Windows egress fence for the provisioned account.
 ///
 /// # Errors
@@ -358,6 +464,7 @@ pub fn spawn(
     options: &BackendOptions,
 ) -> Result<SandboxedProcess> {
     let resolution = resolve(selection, platform, availability, policy)?;
+    check_prerequisite(resolution.tier, availability, options)?;
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
@@ -947,6 +1054,130 @@ mod tests {
         );
         assert!(!output.success());
         assert_eq!(output.exit_code(), Some(3));
+    }
+}
+
+#[cfg(test)]
+mod prerequisite_tests {
+    use mkbox_core::{Availability, BackendOptions, SandboxError, Tier};
+
+    use super::check_prerequisite;
+
+    #[test]
+    fn psec_reports_the_missing_api_and_an_alternative() {
+        let error = check_prerequisite(
+            Tier::WindowsPsec,
+            Availability::default(),
+            &BackendOptions::default(),
+        )
+        .expect_err("psec needs host support");
+        assert!(matches!(error, SandboxError::BackendUnavailable { .. }));
+        assert!(error.to_string().contains("restricted backend"), "{error}");
+    }
+
+    #[test]
+    fn psec_runs_when_the_host_provides_it() {
+        let availability = Availability {
+            psec: true,
+            ..Availability::default()
+        };
+        assert!(
+            check_prerequisite(Tier::WindowsPsec, availability, &BackendOptions::default()).is_ok()
+        );
+    }
+
+    #[test]
+    fn elevated_reports_the_setup_command() {
+        let error = check_prerequisite(
+            Tier::WindowsElevated,
+            Availability::default(),
+            &BackendOptions::default(),
+        )
+        .expect_err("elevated needs setup");
+        assert!(matches!(error, SandboxError::BackendUnavailable { .. }));
+        assert!(
+            error.to_string().contains("mkbox --setup install"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn elevated_runs_after_setup() {
+        let availability = Availability {
+            elevated_provisioned: true,
+            ..Availability::default()
+        };
+        assert!(
+            check_prerequisite(
+                Tier::WindowsElevated,
+                availability,
+                &BackendOptions::default()
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn restricted_needs_no_prerequisite() {
+        assert!(
+            check_prerequisite(
+                Tier::WindowsRestricted,
+                Availability::default(),
+                &BackendOptions::default()
+            )
+            .is_ok()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_non_executable_bwrap_path_is_rejected() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("bwrap");
+        std::fs::write(&path, "not a binary").expect("write stub");
+        let mut options = BackendOptions::default();
+        options.linux.bwrap_path = Some(path.clone());
+        let error = check_prerequisite(Tier::LinuxBwrap, Availability::default(), &options)
+            .expect_err("non-executable path");
+        assert!(error.to_string().contains("linux.bwrap_path"), "{error}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&path, permissions).expect("chmod");
+            assert!(
+                check_prerequisite(Tier::LinuxBwrap, Availability::default(), &options).is_ok()
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_missing_bwrap_recommends_installing_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let error = super::check_bwrap_in_path(None, dir.path().as_os_str())
+            .expect_err("bwrap is absent from this PATH");
+        let message = error.to_string();
+        assert!(message.contains("apt install bubblewrap"), "{message}");
+        assert!(message.contains("linux.bwrap_path"), "{message}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_executable_bwrap_on_path_is_accepted() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("bwrap");
+        std::fs::write(&path, "#!/bin/sh\n").expect("write stub");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&path, permissions).expect("chmod");
+        }
+        assert!(super::check_bwrap_in_path(None, dir.path().as_os_str()).is_ok());
     }
 }
 
