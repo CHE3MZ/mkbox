@@ -466,6 +466,17 @@ pub fn spawn(
     let resolution = resolve(selection, platform, availability, policy)?;
     check_prerequisite(resolution.tier, availability, options)?;
 
+    #[cfg(unix)]
+    let resolved_command = {
+        let mut resolved = command.clone();
+        let shim = mkbox_core::shim::resolve_command(&command.program, &command.args);
+        resolved.program = shim.program;
+        resolved.args = shim.args;
+        resolved
+    };
+    #[cfg(unix)]
+    let command = &resolved_command;
+
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
         let context = mkbox_core::ResolveContext::new(command.cwd.clone());

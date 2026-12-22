@@ -284,11 +284,8 @@ pub fn spawn(
     let job = crate::spawn::create_job()?;
     let (output, write) = crate::spawn::create_output_pipe()?;
 
-    let command_line = crate::spawn::build_command_line(program, args);
-    let mut command: Vec<u16> = command_line
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let (application, mut command) =
+        crate::spawn::launch_parts(&mkbox_core::resolve_command(program, args));
     let directory: Vec<u16> = cwd
         .as_os_str()
         .encode_wide()
@@ -346,7 +343,7 @@ pub fn spawn(
 
     let created = unsafe {
         CreateProcessW(
-            ptr::null(),
+            application.as_ref().map_or(ptr::null(), Vec::as_ptr),
             command.as_mut_ptr(),
             ptr::null(),
             ptr::null(),

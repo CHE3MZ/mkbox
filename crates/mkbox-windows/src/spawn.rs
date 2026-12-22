@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::ptr;
 
-use mkbox_core::FilesystemPolicy;
+use mkbox_core::{FilesystemPolicy, ResolvedCommand};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
@@ -284,11 +284,7 @@ fn launch_restricted(
     output: HANDLE,
     desktop: &mut PrivateDesktop,
 ) -> io::Result<(HANDLE, HANDLE)> {
-    let command_line = build_command_line(program, args);
-    let mut command: Vec<u16> = command_line
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let (application, mut command) = launch_parts(&mkbox_core::resolve_command(program, args));
     let directory: Vec<u16> = cwd
         .as_os_str()
         .encode_wide()
@@ -310,7 +306,7 @@ fn launch_restricted(
     let created = unsafe {
         CreateProcessAsUserW(
             token.handle(),
-            ptr::null(),
+            application.as_ref().map_or(ptr::null(), Vec::as_ptr),
             command.as_mut_ptr(),
             ptr::null(),
             ptr::null(),
@@ -349,11 +345,7 @@ fn launch(
     desktop: &mut PrivateDesktop,
     with_profile: bool,
 ) -> io::Result<(HANDLE, HANDLE)> {
-    let command_line = build_command_line(program, args);
-    let mut command: Vec<u16> = command_line
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let (application, mut command) = launch_parts(&mkbox_core::resolve_command(program, args));
     let directory: Vec<u16> = cwd
         .as_os_str()
         .encode_wide()
@@ -388,7 +380,7 @@ fn launch(
             ptr::null(),
             password.as_ptr(),
             logon_flags(with_profile),
-            ptr::null(),
+            application.as_ref().map_or(ptr::null(), Vec::as_ptr),
             command.as_mut_ptr(),
             CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
             environment.as_ptr().cast(),
@@ -504,6 +496,20 @@ pub(crate) fn environment_block(
     }
     block.push(0);
     block
+}
+
+pub(crate) fn launch_parts(resolved: &ResolvedCommand) -> (Option<Vec<u16>>, Vec<u16>) {
+    match &resolved.command_line {
+        Some(line) => (Some(wide_null(&resolved.program)), wide_null(line)),
+        None => (
+            None,
+            wide_null(&build_command_line(&resolved.program, &resolved.args)),
+        ),
+    }
+}
+
+fn wide_null(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 pub(crate) fn build_command_line(program: &str, args: &[String]) -> String {
