@@ -60,6 +60,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(mode) = cli.relay {
+        return match run_relay(mode, cli.relay_unix, cli.relay_tcp) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                Notice::Error.emit(&format!("relay failed: {error}"));
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Exit(status)) => exit_code(status.code()),
@@ -85,6 +94,31 @@ fn clap_message(error: &clap::Error) -> String {
         .map(|line| line.strip_prefix("error: ").unwrap_or(line))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(target_os = "linux")]
+fn run_relay(
+    mode: RelayModeArg,
+    unix: Option<PathBuf>,
+    tcp: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use mkbox::relay::RelayMode;
+    let tcp: std::net::SocketAddr = tcp.ok_or("missing --relay-tcp")?.parse()?;
+    let unix = unix.ok_or("missing --relay-unix")?;
+    let mode = match mode {
+        RelayModeArg::UnixToTcp => RelayMode::UnixToTcp { unix, tcp },
+        RelayModeArg::TcpToUnix => RelayMode::TcpToUnix { tcp, unix },
+    };
+    mkbox::relay::serve(&mode).map_err(Into::into)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_relay(
+    _mode: RelayModeArg,
+    _unix: Option<PathBuf>,
+    _tcp: Option<String>,
+) -> Result<(), String> {
+    Err("the proxy relay is only available on Linux".to_owned())
 }
 
 fn exit_code(code: Option<i32>) -> ExitCode {
@@ -163,9 +197,30 @@ struct Cli {
     #[arg(long, value_enum, hide = true)]
     fence: Option<SetupAction>,
 
+    /// Internal: relay proxy traffic between a Unix socket and TCP.
+    #[arg(long, value_enum, hide = true)]
+    relay: Option<RelayModeArg>,
+
+    /// Internal: Unix socket path for the proxy relay.
+    #[arg(long, hide = true)]
+    relay_unix: Option<PathBuf>,
+
+    /// Internal: TCP address for the proxy relay.
+    #[arg(long, hide = true)]
+    relay_tcp: Option<String>,
+
     /// The command to run.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     command: Vec<String>,
+}
+
+/// The direction of the internal proxy relay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum RelayModeArg {
+    /// Accept Unix connections and forward them to TCP.
+    UnixToTcp,
+    /// Accept TCP connections and forward them to Unix.
+    TcpToUnix,
 }
 
 /// The backend as written on the command line.

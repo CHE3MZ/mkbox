@@ -629,6 +629,7 @@ fn spawn_linux(
             .clone()
             .unwrap_or_else(|| std::path::PathBuf::from("bwrap")),
         apply_helper: mkbox_linux::locate_apply_helper(),
+        relay: locate_relay(),
         proxy,
         landlock: options.linux.landlock,
         allow_nested_user_namespaces: options.linux.allow_nested_user_namespaces,
@@ -641,9 +642,23 @@ fn spawn_linux(
 }
 
 #[cfg(target_os = "linux")]
+fn locate_relay() -> Option<std::path::PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    if executable.file_stem().is_some_and(|name| name == "mkbox") {
+        return Some(executable);
+    }
+    executable
+        .parent()?
+        .parent()?
+        .join("mkbox")
+        .canonicalize()
+        .ok()
+}
+
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
 struct NetworkBridge {
-    socat: Child,
+    relay: crate::relay::Relay,
     dir: std::path::PathBuf,
     socket: std::path::PathBuf,
     sandbox_socket: String,
@@ -653,8 +668,7 @@ struct NetworkBridge {
 #[cfg(target_os = "linux")]
 impl Drop for NetworkBridge {
     fn drop(&mut self) {
-        let _ = self.socat.kill();
-        let _ = self.socat.wait();
+        self.relay.stop();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -667,29 +681,13 @@ fn start_bridge(host_port: u16) -> io::Result<NetworkBridge> {
     let dir = std::env::temp_dir().join(format!("mkbox-proxy-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     let socket = dir.join("proxy.sock");
-
-    let socat = std::process::Command::new("socat")
-        .arg(format!("UNIX-LISTEN:{},fork,reuseaddr", socket.display()))
-        .arg(format!("TCP:127.0.0.1:{host_port}"))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    for _ in 0..100 {
-        if socket.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    if !socket.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "socat did not create the proxy socket",
-        ));
-    }
+    let relay = crate::relay::Relay::start(&crate::relay::RelayMode::UnixToTcp {
+        unix: socket.clone(),
+        tcp: std::net::SocketAddr::from(([127, 0, 0, 1], host_port)),
+    })?;
 
     Ok(NetworkBridge {
-        socat,
+        relay,
         dir,
         socket,
         sandbox_socket: "/dev/mkbox-proxy.sock".to_owned(),

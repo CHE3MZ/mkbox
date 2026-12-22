@@ -17,6 +17,8 @@ pub struct BwrapOptions {
     pub bwrap: PathBuf,
     /// The hardening helper to run inside the sandbox, if it is installed.
     pub apply_helper: Option<PathBuf>,
+    /// The mkbox executable used for the in-sandbox proxy relay.
+    pub relay: Option<PathBuf>,
     /// The proxy socket to relay through, if network egress is allowed.
     pub proxy: Option<ProxySocket>,
     /// Whether the Landlock layer is applied inside the sandbox.
@@ -41,6 +43,7 @@ impl Default for BwrapOptions {
         Self {
             bwrap: PathBuf::from("bwrap"),
             apply_helper: None,
+            relay: None,
             proxy: None,
             landlock: true,
             allow_nested_user_namespaces: false,
@@ -217,7 +220,7 @@ fn push_proxy(args: &mut Vec<String>, proxy: &ProxySocket) {
 
 fn relay_script(proxy: &ProxySocket) -> String {
     format!(
-        "socat TCP-LISTEN:{},fork,reuseaddr UNIX-CONNECT:{} & sleep 0.2; exec \"$@\"",
+        "\"$0\" --relay tcp-to-unix --relay-tcp 127.0.0.1:{} --relay-unix {} & sleep 0.2; exec \"$@\"",
         proxy.port, proxy.sandbox_path
     )
 }
@@ -251,7 +254,14 @@ fn push_command(
         args.push("sh".to_owned());
         args.push("-c".to_owned());
         args.push(relay_script(proxy));
-        args.push("mkbox-proxy".to_owned());
+        args.push(
+            options
+                .relay
+                .as_ref()
+                .map_or_else(|| PathBuf::from("mkbox"), PathBuf::clone)
+                .display()
+                .to_string(),
+        );
     }
     args.push(command.program.clone());
     args.extend(command.args.iter().cloned());
@@ -563,6 +573,7 @@ mod tests {
         let options = BwrapOptions {
             bwrap: PathBuf::from("bwrap"),
             apply_helper: None,
+            relay: Some(PathBuf::from("/opt/mkbox/bin/mkbox")),
             proxy: Some(super::ProxySocket {
                 host_path: PathBuf::from("/tmp/proxy.sock"),
                 sandbox_path: "/dev/mkbox-proxy.sock".to_owned(),
@@ -581,11 +592,16 @@ mod tests {
             &["--setenv", "HTTPS_PROXY", "http://127.0.0.1:3128"]
         ));
         assert!(has_sequence(&prepared.args, &["sh", "-c"]));
-        assert!(
-            prepared
-                .args
-                .ends_with(&["echo".to_owned(), "hello".to_owned()])
-        );
+        let script = prepared
+            .args
+            .iter()
+            .find(|arg| arg.contains("--relay tcp-to-unix"))
+            .expect("relay script");
+        assert!(!script.contains("socat"));
+        assert!(has_sequence(
+            &prepared.args,
+            &["/opt/mkbox/bin/mkbox", "echo", "hello"]
+        ));
     }
 
     #[test]

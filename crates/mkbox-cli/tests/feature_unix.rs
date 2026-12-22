@@ -1,8 +1,8 @@
 //! End-to-end feature checks for the Linux and macOS backends.
 //!
 //! These drive the built `mkbox` binary against a real backend, so they are
-//! ignored by default and run explicitly where `bubblewrap`/`socat` or
-//! `sandbox-exec` and network access are available.
+//! ignored by default and run explicitly where `bubblewrap` or `sandbox-exec`
+//! and network access are available.
 
 #![cfg(not(windows))]
 
@@ -59,7 +59,7 @@ fn stderr(output: &Output) -> String {
 }
 
 #[test]
-#[ignore = "needs bubblewrap/socat or sandbox-exec and network access"]
+#[ignore = "needs bubblewrap or sandbox-exec and network access"]
 fn the_backend_confines_writes_reads_and_network() {
     #[cfg(target_os = "macos")]
     if !Path::new("/usr/bin/sandbox-exec").exists() {
