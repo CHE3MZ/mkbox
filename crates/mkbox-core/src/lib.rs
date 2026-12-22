@@ -1,8 +1,8 @@
 //! Core types shared by every mkbox crate.
 //!
 //! This crate holds the policy model, backend resolution, and the config
-//! layer. It carries no operating system code and no unsafe blocks, so the
-//! rest of the workspace can depend on it freely.
+//! layer. It uses only the standard library and no unsafe blocks, so the rest
+//! of the workspace can depend on it freely.
 
 pub mod backend;
 pub mod command;
@@ -10,6 +10,7 @@ pub mod config;
 pub mod error;
 pub mod policy;
 pub mod resolve;
+pub mod shim;
 pub mod violation;
 
 pub use backend::{
@@ -26,6 +27,7 @@ pub use config::{
 pub use error::{Result, SandboxError};
 pub use policy::{DomainRule, FilesystemPolicy, IpCidr, NetworkPolicy, PathEntry, SandboxPolicy};
 pub use resolve::{ResolveContext, resolve_filesystem, resolve_policy};
+pub use shim::{ResolvedCommand, resolve_command, resolve_in_path};
 pub use violation::Violation;
 
 /// The version of the mkbox crate family.
