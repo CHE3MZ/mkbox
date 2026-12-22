@@ -14,8 +14,8 @@ pub mod violation;
 
 pub use backend::{
     Availability, BackendOptions, DegradedReason, LinuxOptions, MacosOptions, NetworkEnforcement,
-    Platform, PolicyRequirements, Resolution, SandboxCapabilities, Selection as BackendSelection,
-    Tier, WindowsOptions, resolve,
+    Platform, PolicyRequirements, Prerequisite, Resolution, SandboxCapabilities,
+    Selection as BackendSelection, Tier, WindowsOptions, resolve,
 };
 pub use command::{Command, PreparedCommand};
 pub use config::{

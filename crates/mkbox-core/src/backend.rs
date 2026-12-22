@@ -141,6 +141,35 @@ pub enum Tier {
     WindowsPsec,
 }
 
+/// What a backend needs on the host before it can start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prerequisite {
+    /// No external tool or setup step is needed.
+    None,
+    /// bubblewrap must be on PATH or named by `linux.bwrap_path`.
+    Bwrap,
+    /// The macOS seatbelt tool must be present.
+    SandboxExec,
+    /// The Windows Process Security Environment APIs must be available.
+    Psec,
+    /// The Windows sandbox account and egress fence must be provisioned.
+    ElevatedSetup,
+}
+
+impl Tier {
+    /// The host prerequisite this tier needs before it can run.
+    #[must_use]
+    pub const fn prerequisite(self) -> Prerequisite {
+        match self {
+            Self::LinuxBwrap => Prerequisite::Bwrap,
+            Self::MacosSeatbelt => Prerequisite::SandboxExec,
+            Self::WindowsRestricted => Prerequisite::None,
+            Self::WindowsElevated => Prerequisite::ElevatedSetup,
+            Self::WindowsPsec => Prerequisite::Psec,
+        }
+    }
+}
+
 /// How a backend controls network egress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetworkEnforcement {
@@ -332,7 +361,10 @@ fn candidates(
         },
         Selection::Psec => match platform {
             Platform::Windows if availability.psec => Ok(vec![Tier::WindowsPsec]),
-            Platform::Windows => Err(rejected("psec", "PSEC is not available on this host")),
+            Platform::Windows => Err(rejected(
+                "psec",
+                "this Windows build does not provide the Process Security Environment APIs; use the restricted backend instead",
+            )),
             _ => Err(rejected("psec", "it is only available on Windows")),
         },
         Selection::Elevated => match platform {
@@ -341,7 +373,7 @@ fn candidates(
             }
             Platform::Windows => Err(rejected(
                 "elevated",
-                "the sandbox account has not been provisioned, run setup first",
+                "the sandbox account and network fence are not set up; run 'mkbox --setup install' as administrator first",
             )),
             _ => Err(rejected("elevated", "it is only available on Windows")),
         },
@@ -382,7 +414,7 @@ fn windows_auto_order(availability: Availability) -> Vec<Tier> {
 mod tests {
     use super::{
         Availability, DegradedReason, NetworkEnforcement, Platform, PolicyRequirements,
-        SandboxCapabilities, Selection, Tier, resolve,
+        Prerequisite, SandboxCapabilities, Selection, Tier, resolve,
     };
     use crate::error::SandboxError;
     use crate::policy::SandboxPolicy;
@@ -396,6 +428,21 @@ mod tests {
             },
             ..SandboxPolicy::default()
         }
+    }
+
+    #[test]
+    fn every_tier_names_its_prerequisite() {
+        assert_eq!(Tier::LinuxBwrap.prerequisite(), Prerequisite::Bwrap);
+        assert_eq!(
+            Tier::MacosSeatbelt.prerequisite(),
+            Prerequisite::SandboxExec
+        );
+        assert_eq!(Tier::WindowsPsec.prerequisite(), Prerequisite::Psec);
+        assert_eq!(
+            Tier::WindowsElevated.prerequisite(),
+            Prerequisite::ElevatedSetup
+        );
+        assert_eq!(Tier::WindowsRestricted.prerequisite(), Prerequisite::None);
     }
 
     #[test]
