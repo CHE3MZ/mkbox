@@ -301,6 +301,7 @@ mod tests {
         });
         let tcp = TcpListener::bind("127.0.0.1:0").expect("tcp listener");
         let addr = tcp.local_addr().expect("tcp address");
+        drop(tcp);
         let relay = Relay::start(&RelayMode::TcpToUnix {
             tcp: addr,
             unix: socket,
