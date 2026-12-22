@@ -384,14 +384,14 @@ fn check_bwrap_in_path(
     })
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn executable_file(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::metadata(path)
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn executable_in_path(paths: &std::ffi::OsStr, name: &str) -> bool {
     std::env::split_paths(paths).any(|dir| executable_file(&dir.join(name)))
 }
