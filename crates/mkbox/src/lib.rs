@@ -7,6 +7,8 @@
 //! This crate is the public facade. It re-exports the core types and the
 //! entry points that run a sandboxed process.
 
+#[cfg(target_os = "linux")]
+pub mod relay;
 pub mod run;
 
 pub use mkbox_core::{
