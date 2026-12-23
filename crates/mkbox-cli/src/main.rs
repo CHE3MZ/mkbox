@@ -41,6 +41,18 @@ network:
 "#;
 
 fn main() -> ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--landlock-apply")
+    {
+        return match run_landlock_apply(std::env::args().skip(2)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                Notice::Error.emit(&format!("landlock failed: {error}"));
+                ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(windows)]
     if style::stdout_level() != style::Level::None || style::stderr_level() != style::Level::None {
         let _ = anstyle_query::windows::enable_ansi_colors();
@@ -119,6 +131,48 @@ fn run_relay(
     _tcp: Option<String>,
 ) -> Result<(), String> {
     Err("the proxy relay is only available on Linux".to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn run_landlock_apply(arguments: impl Iterator<Item = String>) -> Result<(), String> {
+    use std::os::unix::process::CommandExt as _;
+
+    let mut allow_write = Vec::new();
+    let mut proxy_port = None;
+    let mut allow_nested_namespaces = false;
+    let mut arguments = arguments;
+    while let Some(argument) = arguments.next() {
+        match argument.as_str() {
+            "--allow-write" => {
+                let path = arguments
+                    .next()
+                    .ok_or_else(|| "--allow-write needs a path".to_owned())?;
+                allow_write.push(PathBuf::from(path));
+            }
+            "--proxy-port" => {
+                let port = arguments
+                    .next()
+                    .ok_or_else(|| "--proxy-port needs a port".to_owned())?;
+                proxy_port = Some(port.parse().map_err(|_| "invalid proxy port".to_owned())?);
+            }
+            "--allow-nested-namespaces" => allow_nested_namespaces = true,
+            "--" => break,
+            other => return Err(format!("unexpected argument: {other}")),
+        }
+    }
+    let command: Vec<String> = arguments.collect();
+    let (program, args) = command
+        .split_first()
+        .ok_or_else(|| "no command given".to_owned())?;
+
+    mkbox::landlock::apply(&allow_write, proxy_port, allow_nested_namespaces)?;
+    let error = std::process::Command::new(program).args(args).exec();
+    Err(format!("could not run {program}: {error}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn run_landlock_apply(_arguments: impl Iterator<Item = String>) -> Result<(), String> {
+    Err("the landlock backend is only available on Linux".to_owned())
 }
 
 fn exit_code(code: Option<i32>) -> ExitCode {
@@ -230,6 +284,8 @@ enum BackendArg {
     Auto,
     /// The Linux bubblewrap backend.
     Bwrap,
+    /// The Linux Landlock backend.
+    Landlock,
     /// The macOS seatbelt backend.
     Seatbelt,
     /// The Windows PSEC backend.
@@ -245,6 +301,7 @@ impl From<BackendArg> for BackendSelection {
         match value {
             BackendArg::Auto => Self::Auto,
             BackendArg::Bwrap => Self::Bwrap,
+            BackendArg::Landlock => Self::Landlock,
             BackendArg::Seatbelt => Self::Seatbelt,
             BackendArg::Psec => Self::Psec,
             BackendArg::Elevated => Self::Elevated,
@@ -601,6 +658,9 @@ fn degraded_note(reason: DegradedReason) -> &'static str {
         DegradedReason::ReadDenyUnsupported => {
             "denied read paths stay readable; this backend cannot deny reads"
         }
+        DegradedReason::BwrapFallback => {
+            "bubblewrap was not found; falling back to landlock, which offers weaker isolation"
+        }
     }
 }
 
@@ -611,10 +671,12 @@ fn availability(config: &Config) -> Availability {
         WindowsTier::Elevated => Availability {
             psec: false,
             elevated_provisioned: true,
+            ..base
         },
         WindowsTier::Restricted => Availability {
             psec: false,
             elevated_provisioned: false,
+            ..base
         },
     }
 }
@@ -747,6 +809,13 @@ mod tests {
     #[test]
     fn the_degraded_note_names_the_proxy() {
         assert!(degraded_note(DegradedReason::NetworkProxyOnly).contains("proxy"));
+    }
+
+    #[test]
+    fn the_fallback_note_names_both_backends() {
+        let note = degraded_note(DegradedReason::BwrapFallback);
+        assert!(note.contains("bubblewrap"), "{note}");
+        assert!(note.contains("landlock"), "{note}");
     }
 
     #[test]

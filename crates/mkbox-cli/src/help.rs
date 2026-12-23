@@ -54,6 +54,10 @@ const OPTIONS: Section = Section {
                     default: false,
                 },
                 Value {
+                    name: "landlock",
+                    default: false,
+                },
+                Value {
                     name: "seatbelt",
                     default: false,
                 },
@@ -231,7 +235,7 @@ Usage: mkbox [OPTIONS] <COMMAND>...
 
 Options:
   -v, --verbose             Show verbose logging text
-  -b, --backend <BACKEND>   Backend for the sandbox [values: auto(default), bwrap, seatbelt, psec, elevated, restricted]
+  -b, --backend <BACKEND>   Backend for the sandbox [values: auto(default), bwrap, landlock, seatbelt, psec, elevated, restricted]
   -c, --config <CONFIG>     Path to the config file
   -d, --dir <DIR>           The working directory for the sandbox
   -i, --id <ID>             An identifier for this command, used to attribute violations
