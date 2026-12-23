@@ -253,20 +253,29 @@ fn pump(mut client: Endpoint, mut server: Endpoint) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
+
+    use super::Endpoint;
     use std::net::TcpListener;
     use std::os::unix::net::{UnixListener, UnixStream};
 
     use super::{Relay, RelayMode};
+
+    fn echo_until_eof(stream: &mut Endpoint, message: &[u8]) {
+        let mut buf = [0u8; 16];
+        let count = stream.read(&mut buf).expect("read");
+        stream.write_all(&buf[..count]).expect("write");
+        let mut tail = [0u8; 1];
+        let _ = stream.read(&mut tail);
+        assert_eq!(&buf[..count], message);
+    }
 
     #[test]
     fn a_unix_to_tcp_relay_forwards_bytes() {
         let echo = TcpListener::bind("127.0.0.1:0").expect("echo listener");
         let addr = echo.local_addr().expect("echo address");
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = echo.accept().expect("accept");
-            let mut buf = [0u8; 16];
-            let count = stream.read(&mut buf).expect("read");
-            stream.write_all(&buf[..count]).expect("write");
+            let (stream, _) = echo.accept().expect("accept");
+            echo_until_eof(&mut Endpoint::Tcp(stream), b"ping");
         });
         let dir = tempfile::tempdir().expect("temp dir");
         let socket = dir.path().join("proxy.sock");
@@ -280,6 +289,7 @@ mod tests {
         let mut buf = [0u8; 4];
         client.read_exact(&mut buf).expect("read");
         assert_eq!(&buf, b"ping");
+        drop(client);
         server.join().expect("echo thread");
         drop(relay);
         assert!(!socket.exists());
@@ -293,10 +303,8 @@ mod tests {
             let socket = socket.clone();
             move || {
                 let listener = UnixListener::bind(&socket).expect("unix listener");
-                let (mut stream, _) = listener.accept().expect("accept");
-                let mut buf = [0u8; 16];
-                let count = stream.read(&mut buf).expect("read");
-                stream.write_all(&buf[..count]).expect("write");
+                let (stream, _) = listener.accept().expect("accept");
+                echo_until_eof(&mut Endpoint::Unix(stream), b"pong");
             }
         });
         let tcp = TcpListener::bind("127.0.0.1:0").expect("tcp listener");
@@ -312,6 +320,7 @@ mod tests {
         let mut buf = [0u8; 4];
         client.read_exact(&mut buf).expect("read");
         assert_eq!(&buf, b"pong");
+        drop(client);
         echo.join().expect("echo thread");
         drop(relay);
     }
@@ -321,11 +330,9 @@ mod tests {
         let echo = TcpListener::bind("127.0.0.1:0").expect("echo listener");
         let addr = echo.local_addr().expect("echo address");
         let server = std::thread::spawn(move || {
-            for _ in 0..3 {
-                let (mut stream, _) = echo.accept().expect("accept");
-                let mut buf = [0u8; 8];
-                let count = stream.read(&mut buf).expect("read");
-                stream.write_all(&buf[..count]).expect("write");
+            for message in [b"one".as_slice(), b"two", b"three"] {
+                let (stream, _) = echo.accept().expect("accept");
+                echo_until_eof(&mut Endpoint::Tcp(stream), message);
             }
         });
         let dir = tempfile::tempdir().expect("temp dir");
@@ -341,6 +348,7 @@ mod tests {
             let mut buf = vec![0u8; message.len()];
             client.read_exact(&mut buf).expect("read");
             assert_eq!(buf, message);
+            drop(client);
         }
         server.join().expect("echo thread");
         drop(relay);
