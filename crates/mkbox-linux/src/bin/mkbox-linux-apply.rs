@@ -6,19 +6,17 @@
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::collections::BTreeMap;
     use std::os::unix::process::CommandExt;
     use std::path::PathBuf;
 
     use landlock::{ABI, AccessFs, PathBeneath, PathFd, Ruleset, RulesetAttr, RulesetCreatedAttr};
-    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
 
     pub fn run() -> Result<(), String> {
         let options = parse(std::env::args().skip(1))?;
         if options.landlock {
             apply_landlock(&options.allow_write)?;
         }
-        apply_seccomp(options.allow_nested_namespaces)?;
+        mkbox_linux::apply_seccomp(options.allow_nested_namespaces)?;
         exec(&options.command)
     }
 
@@ -76,50 +74,6 @@ mod linux {
         }
         ruleset.restrict_self().map_err(|error| error.to_string())?;
         Ok(())
-    }
-
-    fn apply_seccomp(allow_nested_namespaces: bool) -> Result<(), String> {
-        let mut syscalls = vec![
-            libc::SYS_io_uring_setup,
-            libc::SYS_io_uring_enter,
-            libc::SYS_io_uring_register,
-            libc::SYS_userfaultfd,
-            libc::SYS_bpf,
-            libc::SYS_perf_event_open,
-            libc::SYS_ptrace,
-            libc::SYS_process_vm_readv,
-            libc::SYS_process_vm_writev,
-            libc::SYS_keyctl,
-            libc::SYS_add_key,
-            libc::SYS_request_key,
-            libc::SYS_mount,
-            libc::SYS_umount2,
-            libc::SYS_pivot_root,
-            libc::SYS_chroot,
-            libc::SYS_open_by_handle_at,
-        ];
-        if !allow_nested_namespaces {
-            syscalls.push(libc::SYS_setns);
-            syscalls.push(libc::SYS_unshare);
-        }
-        let mut filter: BTreeMap<i64, Vec<seccompiler::SeccompRule>> = BTreeMap::new();
-        for syscall in syscalls {
-            filter.insert(syscall, Vec::new());
-        }
-
-        let arch: seccompiler::TargetArch = std::env::consts::ARCH
-            .try_into()
-            .map_err(|_| "unsupported architecture".to_owned())?;
-        let program: BpfProgram = SeccompFilter::new(
-            filter,
-            SeccompAction::Allow,
-            SeccompAction::Errno(libc::EPERM as u32),
-            arch,
-        )
-        .map_err(|error| error.to_string())?
-        .try_into()
-        .map_err(|error: seccompiler::BackendError| error.to_string())?;
-        seccompiler::apply_filter(&program).map_err(|error| error.to_string())
     }
 
     fn exec(command: &[String]) -> Result<(), String> {

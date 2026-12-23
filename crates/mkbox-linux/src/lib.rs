@@ -3,6 +3,13 @@
 //! This crate builds the bubblewrap invocation that confines a process on
 //! Linux. Seccomp and Landlock support live here too.
 
+#[cfg(target_os = "linux")]
+pub mod landlock;
+#[cfg(target_os = "linux")]
+mod seccomp;
+#[cfg(target_os = "linux")]
+pub use seccomp::apply_seccomp;
+
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -267,7 +274,7 @@ fn push_command(
     args.extend(command.args.iter().cloned());
 }
 
-fn entry_path(entry: &PathEntry) -> Result<Option<PathBuf>> {
+pub(crate) fn entry_path(entry: &PathEntry) -> Result<Option<PathBuf>> {
     match entry {
         PathEntry::All => Ok(None),
         PathEntry::Literal(path) => Ok(Some(path.clone())),
@@ -295,7 +302,7 @@ fn push2(args: &mut Vec<String>, flag: &str, value: &str) {
     args.push(value.to_owned());
 }
 
-fn path_to_string(path: &Path) -> String {
+pub(crate) fn path_to_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 

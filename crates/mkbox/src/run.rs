@@ -276,15 +276,24 @@ fn join_output(thread: Option<std::thread::JoinHandle<Vec<u8>>>) -> Vec<u8> {
 
 /// What this host can currently provide, discovered at runtime.
 ///
-/// The Windows account path is the only place a backend needs provisioning, so
-/// every other platform reports the default.
+/// On Linux this checks for bubblewrap on PATH and Landlock support in the
+/// running kernel. The Windows account path is the only place a backend needs
+/// provisioning.
 #[must_use]
 pub fn availability() -> Availability {
     #[cfg(windows)]
     {
         mkbox_windows::availability()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Availability {
+            bwrap: executable_in_path(&std::env::var_os("PATH").unwrap_or_default(), "bwrap"),
+            landlock: mkbox_linux::landlock::supported(),
+            ..Availability::default()
+        }
+    }
+    #[cfg(target_os = "macos")]
     {
         Availability::default()
     }
@@ -309,6 +318,25 @@ pub fn check_prerequisite(
             #[cfg(target_os = "linux")]
             {
                 check_bwrap(options.linux.bwrap_path.as_ref())
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = options;
+                Ok(())
+            }
+        }
+        Prerequisite::Landlock => {
+            #[cfg(target_os = "linux")]
+            {
+                if mkbox_linux::landlock::supported() {
+                    Ok(())
+                } else {
+                    Err(SandboxError::BackendUnavailable {
+                        backend: "landlock".to_owned(),
+                        reason: "this kernel does not support Landlock; install bubblewrap or use a Linux 5.13 or newer kernel"
+                            .to_owned(),
+                    })
+                }
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -693,6 +721,13 @@ fn dispatch(
         );
     }
 
+    #[cfg(target_os = "linux")]
+    if resolution.tier == Tier::LinuxLandlock {
+        return spawn_landlock(
+            resolved, command, resolution, options, proxy_port, violations,
+        );
+    }
+
     #[cfg(target_os = "macos")]
     if resolution.tier == Tier::MacosSeatbelt {
         return spawn_macos(
@@ -755,6 +790,28 @@ fn spawn_linux(
     let prepared = mkbox_linux::prepare(resolved, command, &bwrap)?;
     let mut process = spawn_prepared(&prepared, &command.cwd, resolution, options.pty)?;
     process.bridge = bridge;
+    process.violations = violations;
+    Ok(process)
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_landlock(
+    resolved: &SandboxPolicy,
+    command: &Command,
+    resolution: Resolution,
+    options: &BackendOptions,
+    proxy_port: Option<u16>,
+    violations: Arc<Mutex<Vec<Violation>>>,
+) -> Result<SandboxedProcess> {
+    let self_exe = locate_relay().unwrap_or_else(|| std::path::PathBuf::from("mkbox"));
+    let prepared = mkbox_linux::landlock::prepare(
+        resolved,
+        command,
+        &self_exe,
+        proxy_port,
+        options.linux.allow_nested_user_namespaces,
+    )?;
+    let mut process = spawn_prepared(&prepared, &command.cwd, resolution, options.pty)?;
     process.violations = violations;
     Ok(process)
 }

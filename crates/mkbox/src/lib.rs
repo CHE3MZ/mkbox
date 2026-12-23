@@ -9,6 +9,8 @@
 
 #[cfg(target_os = "linux")]
 pub mod relay;
+#[cfg(target_os = "linux")]
+pub use mkbox_linux::landlock;
 pub mod run;
 
 pub use mkbox_core::{
