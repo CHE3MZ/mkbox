@@ -29,6 +29,8 @@ pub enum BackendName {
     Auto,
     /// The Linux bubblewrap backend.
     Bwrap,
+    /// The Linux Landlock backend.
+    Landlock,
     /// The macOS seatbelt backend.
     Seatbelt,
     /// The Windows PSEC backend.
@@ -44,6 +46,7 @@ impl From<BackendName> for Selection {
         match name {
             BackendName::Auto => Selection::Auto,
             BackendName::Bwrap => Selection::Bwrap,
+            BackendName::Landlock => Selection::Landlock,
             BackendName::Seatbelt => Selection::Seatbelt,
             BackendName::Psec => Selection::Psec,
             BackendName::Elevated => Selection::Elevated,

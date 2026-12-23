@@ -15,6 +15,7 @@ pub fn availability() -> Availability {
     Availability {
         psec: crate::psec::available(),
         elevated_provisioned: elevated(),
+        ..Availability::default()
     }
 }
 

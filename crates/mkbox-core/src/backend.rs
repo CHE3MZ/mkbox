@@ -77,6 +77,8 @@ pub enum Selection {
     Auto,
     /// The Linux bubblewrap backend, and nothing else.
     Bwrap,
+    /// The Linux Landlock backend, and nothing else.
+    Landlock,
     /// The macOS seatbelt backend, and nothing else.
     Seatbelt,
     /// The Windows PSEC backend, and nothing else.
@@ -118,12 +120,28 @@ impl Platform {
 }
 
 /// What the host can currently provide, discovered at runtime.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Availability {
     /// PSEC is present and usable. Only meaningful on Windows.
     pub psec: bool,
     /// The elevated Windows account and filters have been provisioned.
     pub elevated_provisioned: bool,
+    /// Bubblewrap is installed. Only meaningful on Linux.
+    pub bwrap: bool,
+    /// The kernel supports Landlock. Only meaningful on Linux.
+    pub landlock: bool,
+}
+
+impl Default for Availability {
+    fn default() -> Self {
+        Self {
+            psec: false,
+            elevated_provisioned: false,
+            bwrap: true,
+            landlock: true,
+        }
+    }
 }
 
 /// A concrete backend that can run a sandbox.
@@ -131,6 +149,8 @@ pub struct Availability {
 pub enum Tier {
     /// bubblewrap with seccomp and Landlock on Linux.
     LinuxBwrap,
+    /// Landlock and seccomp on Linux, without namespaces or extra binaries.
+    LinuxLandlock,
     /// Seatbelt on macOS.
     MacosSeatbelt,
     /// The restricted-token Windows backend. It has no kernel network fence.
@@ -148,6 +168,8 @@ pub enum Prerequisite {
     None,
     /// bubblewrap must be on PATH or named by `linux.bwrap_path`.
     Bwrap,
+    /// The kernel must support Landlock.
+    Landlock,
     /// The macOS seatbelt tool must be present.
     SandboxExec,
     /// The Windows Process Security Environment APIs must be available.
@@ -162,6 +184,7 @@ impl Tier {
     pub const fn prerequisite(self) -> Prerequisite {
         match self {
             Self::LinuxBwrap => Prerequisite::Bwrap,
+            Self::LinuxLandlock => Prerequisite::Landlock,
             Self::MacosSeatbelt => Prerequisite::SandboxExec,
             Self::WindowsRestricted => Prerequisite::None,
             Self::WindowsElevated => Prerequisite::ElevatedSetup,
@@ -255,6 +278,8 @@ pub enum DegradedReason {
     NetworkProxyOnly,
     /// The backend cannot deny reads, so paths a policy denies stay readable.
     ReadDenyUnsupported,
+    /// Bubblewrap was not found, so auto selection fell back to landlock.
+    BwrapFallback,
 }
 
 impl Tier {
@@ -274,7 +299,7 @@ impl Tier {
                 network: NetworkEnforcement::KernelFence,
                 needs_provisioning: true,
             },
-            Self::WindowsRestricted => SandboxCapabilities {
+            Self::WindowsRestricted | Self::LinuxLandlock => SandboxCapabilities {
                 fs_read_deny: false,
                 fs_write_deny: true,
                 network: NetworkEnforcement::ProxyOnly,
@@ -314,16 +339,23 @@ pub fn resolve(
     for tier in candidates {
         let capabilities = tier.capabilities();
         let read_degraded = requirements.read_deny && !capabilities.fs_read_deny;
+        let can_degrade_reads = matches!(tier, Tier::WindowsRestricted | Tier::LinuxLandlock);
         let acceptable = capabilities.satisfies(&requirements)
-            || (tier == Tier::WindowsRestricted
+            || (can_degrade_reads
                 && read_degraded
                 && capabilities.satisfies_without_read_deny(&requirements));
         if !acceptable {
             continue;
         }
         let mut degraded = Vec::new();
-        if tier == Tier::WindowsRestricted {
+        if matches!(tier, Tier::WindowsRestricted | Tier::LinuxLandlock) {
             degraded.push(DegradedReason::NetworkProxyOnly);
+        }
+        if selection == Selection::Auto
+            && platform == Platform::Linux
+            && tier == Tier::LinuxLandlock
+        {
+            degraded.push(DegradedReason::BwrapFallback);
         }
         if read_degraded {
             degraded.push(DegradedReason::ReadDenyUnsupported);
@@ -335,9 +367,12 @@ pub fn resolve(
         });
     }
 
-    Err(SandboxError::Unsatisfiable(
-        "no backend on this host can enforce the policy".to_owned(),
-    ))
+    let reason = if platform == Platform::Linux && !availability.bwrap && !availability.landlock {
+        "bubblewrap is not installed and this kernel does not support Landlock; install bubblewrap or use a Linux 5.13 or newer kernel"
+    } else {
+        "no backend on this host can enforce the policy"
+    };
+    Err(SandboxError::Unsatisfiable(reason.to_owned()))
 }
 
 fn candidates(
@@ -347,13 +382,21 @@ fn candidates(
 ) -> Result<Vec<Tier>> {
     match selection {
         Selection::Auto => Ok(match platform {
-            Platform::Linux => vec![Tier::LinuxBwrap],
+            Platform::Linux => linux_auto_order(availability),
             Platform::Macos => vec![Tier::MacosSeatbelt],
             Platform::Windows => windows_auto_order(availability),
         }),
         Selection::Bwrap => match platform {
             Platform::Linux => Ok(vec![Tier::LinuxBwrap]),
             _ => Err(rejected("bwrap", "it is only available on Linux")),
+        },
+        Selection::Landlock => match platform {
+            Platform::Linux if availability.landlock => Ok(vec![Tier::LinuxLandlock]),
+            Platform::Linux => Err(rejected(
+                "landlock",
+                "this kernel does not support Landlock; install bubblewrap or use a Linux 5.13 or newer kernel",
+            )),
+            _ => Err(rejected("landlock", "it is only available on Linux")),
         },
         Selection::Seatbelt => match platform {
             Platform::Macos => Ok(vec![Tier::MacosSeatbelt]),
@@ -390,6 +433,22 @@ fn rejected(backend: &str, reason: &str) -> SandboxError {
         backend: backend.to_owned(),
         reason: reason.to_owned(),
     }
+}
+
+/// The Linux tiers to try, strongest first.
+///
+/// Bubblewrap comes first when it is installed. Landlock is the fallback for
+/// hosts without bubblewrap or without unprivileged user namespaces, at the
+/// cost of namespace isolation and read denial.
+fn linux_auto_order(availability: Availability) -> Vec<Tier> {
+    let mut tiers = Vec::new();
+    if availability.bwrap {
+        tiers.push(Tier::LinuxBwrap);
+    }
+    if availability.landlock {
+        tiers.push(Tier::LinuxLandlock);
+    }
+    tiers
 }
 
 /// The Windows tiers to try, strongest first.
@@ -443,6 +502,7 @@ mod tests {
             Prerequisite::ElevatedSetup
         );
         assert_eq!(Tier::WindowsRestricted.prerequisite(), Prerequisite::None);
+        assert_eq!(Tier::LinuxLandlock.prerequisite(), Prerequisite::Landlock);
     }
 
     #[test]
@@ -463,6 +523,96 @@ mod tests {
     }
 
     #[test]
+    fn linux_auto_falls_back_to_landlock_and_warns() {
+        let availability = Availability {
+            bwrap: false,
+            ..Availability::default()
+        };
+        let resolution = resolve(
+            Selection::Auto,
+            Platform::Linux,
+            availability,
+            &SandboxPolicy::default(),
+        )
+        .expect("linux should resolve to landlock");
+        assert_eq!(resolution.tier, Tier::LinuxLandlock);
+        assert_eq!(
+            resolution.degraded,
+            vec![
+                DegradedReason::NetworkProxyOnly,
+                DegradedReason::BwrapFallback,
+            ]
+        );
+        assert_eq!(
+            resolution.capabilities.network,
+            NetworkEnforcement::ProxyOnly
+        );
+    }
+
+    #[test]
+    fn linux_auto_without_any_backend_reports_both_missing() {
+        let availability = Availability {
+            bwrap: false,
+            landlock: false,
+            ..Availability::default()
+        };
+        let error = resolve(
+            Selection::Auto,
+            Platform::Linux,
+            availability,
+            &SandboxPolicy::default(),
+        )
+        .expect_err("no backend available");
+        assert!(error.to_string().contains("Landlock"), "{error}");
+    }
+
+    #[test]
+    fn linux_landlock_selection_uses_landlock_without_fallback_warning() {
+        let resolution = resolve(
+            Selection::Landlock,
+            Platform::Linux,
+            Availability::default(),
+            &SandboxPolicy::default(),
+        )
+        .expect("landlock should resolve");
+        assert_eq!(resolution.tier, Tier::LinuxLandlock);
+        assert_eq!(resolution.degraded, vec![DegradedReason::NetworkProxyOnly]);
+    }
+
+    #[test]
+    fn linux_landlock_needs_kernel_support() {
+        let availability = Availability {
+            landlock: false,
+            ..Availability::default()
+        };
+        let error = resolve(
+            Selection::Landlock,
+            Platform::Linux,
+            availability,
+            &SandboxPolicy::default(),
+        )
+        .expect_err("landlock needs kernel support");
+        assert!(error.to_string().contains("Landlock"), "{error}");
+    }
+
+    #[test]
+    fn linux_landlock_warns_that_read_deny_is_unsupported() {
+        let resolution = resolve(
+            Selection::Landlock,
+            Platform::Linux,
+            Availability::default(),
+            &policy_with_read_deny(),
+        )
+        .expect("landlock should resolve with degraded reads");
+        assert!(!resolution.capabilities.fs_read_deny);
+        assert!(
+            resolution
+                .degraded
+                .contains(&DegradedReason::ReadDenyUnsupported)
+        );
+    }
+
+    #[test]
     fn macos_seatbelt_selection_uses_seatbelt() {
         let resolution = resolve(
             Selection::Seatbelt,
@@ -479,6 +629,7 @@ mod tests {
         let availability = Availability {
             psec: true,
             elevated_provisioned: true,
+            ..Availability::default()
         };
         let resolution = resolve(
             Selection::Auto,
@@ -495,6 +646,7 @@ mod tests {
         let availability = Availability {
             psec: true,
             elevated_provisioned: false,
+            ..Availability::default()
         };
         let resolution = resolve(
             Selection::Auto,
@@ -511,6 +663,7 @@ mod tests {
         let availability = Availability {
             psec: false,
             elevated_provisioned: true,
+            ..Availability::default()
         };
         let resolution = resolve(
             Selection::Auto,
@@ -595,6 +748,7 @@ mod tests {
         let availability = Availability {
             psec: false,
             elevated_provisioned: true,
+            ..Availability::default()
         };
         let resolution = resolve(
             Selection::Elevated,
@@ -611,6 +765,8 @@ mod tests {
         let cases = [
             (Selection::Bwrap, Platform::Windows),
             (Selection::Bwrap, Platform::Macos),
+            (Selection::Landlock, Platform::Windows),
+            (Selection::Landlock, Platform::Macos),
             (Selection::Seatbelt, Platform::Linux),
             (Selection::Seatbelt, Platform::Windows),
             (Selection::Psec, Platform::Linux),
