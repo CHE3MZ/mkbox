@@ -149,7 +149,7 @@ impl Drop for SandboxProcess {
 /// Returns [`io::ErrorKind::NotFound`] when the sandbox account has not been
 /// provisioned, and the last operating system error when the account SID, an
 /// access change, the desktop, the job, or the process cannot be created.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn spawn(
     filesystem: &FilesystemPolicy,
     program: &str,
@@ -234,7 +234,6 @@ pub fn run_as_sandbox(
 ///
 /// Returns the last operating system error when the capability, the token, the
 /// lockdown, the desktop, the job, or the process cannot be created.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_restricted(
     filesystem: &FilesystemPolicy,
     program: &str,
@@ -272,7 +271,7 @@ pub fn spawn_restricted(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn launch_restricted(
     token: &RestrictedToken,
     program: &str,
@@ -332,7 +331,7 @@ fn launch_restricted(
     Ok((info.hProcess, job))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn launch(
     program: &str,
     args: &[String],

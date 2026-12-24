@@ -89,7 +89,7 @@ fn a_pty_is_reported_unsupported() {
 
 #[test]
 #[ignore = "needs the provisioned sandbox account and the installed fence"]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines)]
 fn the_account_sandbox_confines_writes_reads_and_network() {
     // The sandbox working directory is System32, which the account can reach,
     // and writes land in a world-traversable directory under Public rather than

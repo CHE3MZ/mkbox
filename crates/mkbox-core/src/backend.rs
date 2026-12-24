@@ -120,7 +120,7 @@ impl Platform {
 }
 
 /// What the host can currently provide, discovered at runtime.
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Availability {
     /// PSEC is present and usable. Only meaningful on Windows.

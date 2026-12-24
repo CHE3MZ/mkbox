@@ -191,7 +191,7 @@ const USER_CONFIG_CANDIDATES: [&str; 2] = ["config.yml", "config.yaml"];
 /// Run commands in a sandbox.
 #[derive(Debug, Parser)]
 #[command(name = "mkbox", version, about = help::ABOUT)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 struct Cli {
     /// Show verbose logging text.
     #[arg(short = 'v', long)]
@@ -347,7 +347,6 @@ enum CliError {
     #[error(transparent)]
     Sandbox(#[from] mkbox::SandboxError),
     #[error("setup failed: {0}")]
-    #[allow(dead_code)]
     Setup(String),
     #[error("could not wait for the sandboxed process: {source}")]
     Wait { source: std::io::Error },
@@ -472,7 +471,7 @@ fn setup(cli: &Cli, action: SetupAction) -> Result<(), CliError> {
 }
 
 #[cfg(not(windows))]
-#[allow(clippy::unnecessary_wraps)]
+#[expect(clippy::unnecessary_wraps)]
 fn setup(_cli: &Cli, _action: SetupAction) -> Result<(), CliError> {
     let theme = style::Theme::new(style::stdout_level());
     println!(
@@ -492,7 +491,7 @@ fn fence(action: SetupAction) -> Result<(), CliError> {
 }
 
 #[cfg(not(windows))]
-#[allow(clippy::unnecessary_wraps)]
+#[expect(clippy::unnecessary_wraps)]
 fn fence(_action: SetupAction) -> Result<(), CliError> {
     let theme = style::Theme::new(style::stdout_level());
     println!(
