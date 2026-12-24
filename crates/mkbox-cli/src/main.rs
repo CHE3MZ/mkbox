@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::error::ErrorKind;
-use clap::{Parser, ValueEnum};
+use clap::{CommandFactory, Parser, ValueEnum};
 use mkbox::{
     Availability, BackendSelection, Command, Config, DegradedReason, Platform, ViolationAction,
     WindowsTier, resolve,
@@ -41,6 +41,7 @@ network:
 "#;
 
 fn main() -> ExitCode {
+    apply_early_color();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--landlock-apply")
@@ -64,7 +65,8 @@ fn main() -> ExitCode {
                 error.kind(),
                 ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
             ) {
-                let _ = error.print();
+                let cmd = Cli::command().color(clap_color());
+                let _ = error.with_cmd(&cmd).print();
                 return ExitCode::SUCCESS;
             }
             Notice::Error.emit(&clap_message(&error));
@@ -90,6 +92,37 @@ fn main() -> ExitCode {
             };
             notice.emit(&error.to_string());
             ExitCode::FAILURE
+        }
+    }
+}
+
+fn clap_color() -> clap::ColorChoice {
+    match style::color_choice() {
+        style::ColorChoice::Auto => clap::ColorChoice::Auto,
+        style::ColorChoice::Always => clap::ColorChoice::Always,
+        style::ColorChoice::Never => clap::ColorChoice::Never,
+    }
+}
+
+/// Apply `--color` before clap renders help or parse errors.
+fn apply_early_color() {
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+        if text == "--" {
+            break;
+        }
+        let value = if let Some(value) = text.strip_prefix("--color=") {
+            Some(value.to_owned())
+        } else if text == "--color" {
+            args.next().map(|next| next.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        if let Some(value) = value
+            && let Ok(choice) = style::ColorChoice::from_str(&value, true)
+        {
+            style::set_color(choice);
         }
     }
 }
@@ -192,6 +225,16 @@ const USER_CONFIG_CANDIDATES: [&str; 2] = ["config.yml", "config.yaml"];
 #[command(name = "mkbox", version, about = help::ABOUT, styles = help::styles())]
 #[expect(clippy::struct_excessive_bools)]
 struct Cli {
+    /// Produce color output.
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value = "auto",
+        value_name = "WHEN"
+    )]
+    color: style::ColorChoice,
+
     /// Show verbose logging text.
     #[arg(short = 'v', long)]
     verbose: bool,
@@ -815,7 +858,7 @@ mod tests {
     use super::{
         BackendArg, CONFIG_CANDIDATES, Cli, CliError, DEFAULT_CONFIG, SetupAction,
         USER_CONFIG_CANDIDATES, absolute_dir, config_path, degraded_note, discover_in,
-        report_violations, run, run_json, selection,
+        report_violations, run, run_json, selection, style,
     };
     use clap::Parser;
     use mkbox::{BackendSelection, Config, DegradedReason, Platform, Violation, ViolationAction};
@@ -931,6 +974,18 @@ mod tests {
     #[test]
     fn health_prints_text_without_json() {
         assert!(run(&parse(&["mkbox", "--health"])).is_ok());
+    }
+
+    #[test]
+    fn parses_the_color_choice() {
+        assert_eq!(
+            parse(&["mkbox", "--color", "always", "echo"]).color,
+            style::ColorChoice::Always
+        );
+        assert_eq!(
+            parse(&["mkbox", "--color=never", "echo"]).color,
+            style::ColorChoice::Never
+        );
     }
 
     #[test]

@@ -7,8 +7,35 @@
 //! notices, and messages read the same across the whole CLI.
 
 use std::io::IsTerminal;
+use std::sync::OnceLock;
 
 use anstyle::{Ansi256Color, Color, RgbColor, Style};
+use clap::ValueEnum;
+
+/// When the CLI should emit color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum ColorChoice {
+    /// Color when stdout or stderr is a terminal.
+    #[default]
+    Auto,
+    /// Always color output.
+    Always,
+    /// Never color output.
+    Never,
+}
+
+static COLOR_CHOICE: OnceLock<ColorChoice> = OnceLock::new();
+
+/// Set the color choice for the whole process before rendering anything.
+pub fn set_color(choice: ColorChoice) {
+    let _ = COLOR_CHOICE.set(choice);
+}
+
+/// The color choice for this process.
+#[must_use]
+pub fn color_choice() -> ColorChoice {
+    COLOR_CHOICE.get().copied().unwrap_or_default()
+}
 
 /// How much color the terminal can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +124,17 @@ pub fn paint(style: Style, text: &str) -> String {
 }
 
 fn stream_level(is_terminal: bool) -> Level {
+    match color_choice() {
+        ColorChoice::Never => return Level::None,
+        ColorChoice::Always => {
+            return if anstyle_query::truecolor() {
+                Level::Truecolor
+            } else {
+                Level::Indexed
+            };
+        }
+        ColorChoice::Auto => {}
+    }
     let enabled = if anstyle_query::no_color() {
         false
     } else if anstyle_query::clicolor_force() {
