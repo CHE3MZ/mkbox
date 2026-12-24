@@ -91,8 +91,34 @@ fn main() -> ExitCode {
                 _ => Notice::Error,
             };
             notice.emit(&error.to_string());
+            if !cli.json
+                && let Some(hint) = error_hint(&error)
+            {
+                Notice::Info.emit(&format!("hint: {hint}"));
+            }
             ExitCode::FAILURE
         }
+    }
+}
+
+fn error_hint(error: &CliError) -> Option<&'static str> {
+    match error {
+        CliError::Config { .. } => Some(
+            "check the config file for a typo or an unknown key, then run mkbox --init for an example",
+        ),
+        CliError::Read { .. } | CliError::Write { .. } => {
+            Some("check that the path exists and this user can access it")
+        }
+        CliError::Timeout(_) => {
+            Some("raise process.timeout_seconds in the config or pass a larger -t value")
+        }
+        CliError::Sandbox(mkbox::SandboxError::Spawn(_)) => {
+            Some("check that the command and the selected backend are installed on this host")
+        }
+        CliError::Sandbox(mkbox::SandboxError::BackendUnavailable { .. }) => {
+            Some("run mkbox --health to see what this host provides")
+        }
+        _ => None,
     }
 }
 
@@ -857,7 +883,7 @@ fn load_config(cli: &Cli) -> Result<Config, CliError> {
 mod tests {
     use super::{
         BackendArg, CONFIG_CANDIDATES, Cli, CliError, DEFAULT_CONFIG, SetupAction,
-        USER_CONFIG_CANDIDATES, absolute_dir, config_path, degraded_note, discover_in,
+        USER_CONFIG_CANDIDATES, absolute_dir, config_path, degraded_note, discover_in, error_hint,
         report_violations, run, run_json, selection, style,
     };
     use clap::Parser;
@@ -974,6 +1000,21 @@ mod tests {
     #[test]
     fn health_prints_text_without_json() {
         assert!(run(&parse(&["mkbox", "--health"])).is_ok());
+    }
+
+    #[test]
+    fn common_errors_carry_a_hint() {
+        let config = CliError::Config {
+            path: "mkbox.yml".to_owned(),
+            reason: "unknown field".to_owned(),
+        };
+        assert!(error_hint(&config).expect("hint").contains("config"));
+        assert!(
+            error_hint(&CliError::Timeout(5))
+                .expect("hint")
+                .contains("-t")
+        );
+        assert_eq!(error_hint(&CliError::Usage("no command".to_owned())), None);
     }
 
     #[test]
