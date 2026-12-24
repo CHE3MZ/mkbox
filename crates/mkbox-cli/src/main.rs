@@ -531,8 +531,10 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
     let availability = availability(&config);
 
     let resolution = resolve(selection, platform, availability, &policy)?;
-    for reason in &resolution.degraded {
-        Notice::Warning.emit(degraded_note(*reason));
+    if !cli.json {
+        for reason in &resolution.degraded {
+            Notice::Warning.emit(degraded_note(*reason));
+        }
     }
 
     let (program, args) = cli
@@ -583,12 +585,55 @@ fn run_command(cli: &Cli) -> Result<(), CliError> {
     for reader in readers {
         let _ = reader.join();
     }
-    report_violations(&violations, config.violations.on)?;
+    if cli.json {
+        println!(
+            "{}",
+            run_json(platform, selection, &resolution, status, &violations)
+        );
+        if config.violations.on == ViolationAction::Error && !violations.is_empty() {
+            return Err(CliError::Setup(
+                "the sandbox refused a connection".to_owned(),
+            ));
+        }
+    } else {
+        report_violations(&violations, config.violations.on)?;
+    }
     if status.success() {
         Ok(())
     } else {
         Err(CliError::Exit(status))
     }
+}
+
+fn run_json(
+    platform: Platform,
+    selection: BackendSelection,
+    resolution: &mkbox::Resolution,
+    status: std::process::ExitStatus,
+    violations: &[mkbox::Violation],
+) -> serde_json::Value {
+    serde_json::json!({
+        "platform": format!("{platform:?}"),
+        "selection": format!("{selection:?}"),
+        "tier": format!("{:?}", resolution.tier),
+        "prerequisite": format!("{:?}", resolution.tier.prerequisite()),
+        "degraded": resolution
+            .degraded
+            .iter()
+            .map(|reason| format!("{reason:?}"))
+            .collect::<Vec<_>>(),
+        "exit_code": status.code(),
+        "success": status.success(),
+        "violations": violations
+            .iter()
+            .map(|violation| serde_json::json!({
+                "id": violation.id,
+                "host": violation.host,
+                "port": violation.port,
+                "reason": violation.reason,
+            }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// Copy the sandboxed process's output to this process's own streams.
@@ -771,10 +816,10 @@ mod tests {
     use super::{
         BackendArg, CONFIG_CANDIDATES, Cli, CliError, DEFAULT_CONFIG, SetupAction,
         USER_CONFIG_CANDIDATES, absolute_dir, config_path, degraded_note, discover_in,
-        report_violations, run, selection,
+        report_violations, run, run_json, selection,
     };
     use clap::Parser;
-    use mkbox::{BackendSelection, Config, DegradedReason, Violation, ViolationAction};
+    use mkbox::{BackendSelection, Config, DegradedReason, Platform, Violation, ViolationAction};
     use std::path::{Path, PathBuf};
 
     fn parse(args: &[&str]) -> Cli {
@@ -848,6 +893,40 @@ mod tests {
             config_path(&parse(&["mkbox", "echo"])),
             PathBuf::from("mkbox.yml")
         );
+    }
+
+    #[test]
+    fn json_run_includes_status_and_violations() {
+        let resolution = mkbox::resolve(
+            BackendSelection::Auto,
+            Platform::current(),
+            mkbox::availability(),
+            &mkbox::SandboxPolicy::default(),
+        )
+        .expect("resolve");
+        let mut command = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" });
+        if cfg!(windows) {
+            command.args(["/C", "exit 0"]);
+        }
+        let status = command.status().expect("status");
+        let violations = vec![Violation {
+            id: Some("tool".to_owned()),
+            host: "blocked.example".to_owned(),
+            port: 443,
+            reason: "not-allowed".to_owned(),
+        }];
+        let payload = run_json(
+            Platform::current(),
+            BackendSelection::Auto,
+            &resolution,
+            status,
+            &violations,
+        );
+        assert_eq!(payload["success"], true);
+        assert_eq!(payload["exit_code"], 0);
+        assert_eq!(payload["tier"], format!("{:?}", resolution.tier));
+        assert_eq!(payload["violations"][0]["host"], "blocked.example");
+        assert_eq!(payload["violations"][0]["reason"], "not-allowed");
     }
 
     #[test]
