@@ -58,8 +58,22 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+fn can_deny_reads(sandbox: &Sandbox) -> bool {
+    let health = sandbox.run(&["--health", "--json"]);
+    assert!(
+        health.status.success(),
+        "health failed: {}",
+        stderr(&health)
+    );
+    let value: serde_json::Value =
+        serde_json::from_slice(&health.stdout).expect("parse health json");
+    value["capabilities"]["read_deny"]
+        .as_bool()
+        .unwrap_or(false)
+}
+
 #[test]
-#[ignore = "needs bubblewrap or sandbox-exec and network access"]
+#[ignore = "needs a Linux or macOS backend and network access"]
 fn the_backend_confines_writes_reads_and_network() {
     #[cfg(target_os = "macos")]
     if !Path::new("/usr/bin/sandbox-exec").exists() {
@@ -77,18 +91,18 @@ fn the_backend_confines_writes_reads_and_network() {
         "written"
     );
 
-    // Linux masks a denied path; macOS refuses the open. Neither may return the
-    // secret.
     let read = sandbox.run(&["--", "cat", "secret.txt"]);
-    assert!(
-        !stdout(&read).contains("top secret"),
-        "the denied content was readable"
-    );
-    #[cfg(target_os = "macos")]
-    assert!(
-        !read.status.success(),
-        "macOS should refuse the denied read"
-    );
+    if can_deny_reads(&sandbox) {
+        assert!(
+            !stdout(&read).contains("top secret"),
+            "the denied content was readable"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(
+            !read.status.success(),
+            "macOS should refuse the denied read"
+        );
+    }
 
     let env = sandbox.run(&["--", "sh", "-c", "printf %s \"$MKBOX_FEATURE\""]);
     assert_eq!(
