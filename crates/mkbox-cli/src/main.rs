@@ -60,12 +60,11 @@ fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
-            if error.kind() == ErrorKind::DisplayHelp {
-                help::print();
-                return ExitCode::SUCCESS;
-            }
-            if error.kind() == ErrorKind::DisplayVersion {
-                println!("mkbox {}", mkbox::VERSION);
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) {
+                let _ = error.print();
                 return ExitCode::SUCCESS;
             }
             Notice::Error.emit(&clap_message(&error));
@@ -190,14 +189,14 @@ const USER_CONFIG_CANDIDATES: [&str; 2] = ["config.yml", "config.yaml"];
 
 /// Run commands in a sandbox.
 #[derive(Debug, Parser)]
-#[command(name = "mkbox", version, about = help::ABOUT)]
+#[command(name = "mkbox", version, about = help::ABOUT, styles = help::styles())]
 #[expect(clippy::struct_excessive_bools)]
 struct Cli {
     /// Show verbose logging text.
     #[arg(short = 'v', long)]
     verbose: bool,
 
-    /// Backend for the sandbox.
+    /// Backend for the sandbox. Defaults to auto.
     #[arg(short = 'b', long, value_enum)]
     backend: Option<BackendArg>,
 
@@ -230,7 +229,7 @@ struct Cli {
     timeout: Option<u64>,
 
     /// Show the OS elevation status and health.
-    #[arg(short = 'H', long)]
+    #[arg(short = 'H', long, help_heading = "Actions")]
     health: bool,
 
     /// Install or remove the OS setup. Defaults to install.
@@ -239,12 +238,13 @@ struct Cli {
         long,
         value_enum,
         num_args = 0..=1,
-        default_missing_value = "install"
+        default_missing_value = "install",
+        help_heading = "Actions"
     )]
     setup: Option<SetupAction>,
 
     /// Create a new mkbox config file.
-    #[arg(short = 'I', long)]
+    #[arg(short = 'I', long, help_heading = "Actions")]
     init: bool,
 
     /// Internal: install or remove the Windows egress fence.

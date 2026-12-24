@@ -37,8 +37,6 @@ pub struct Theme {
     pub brand: Style,
     /// A top level title.
     pub title: Style,
-    /// A section heading or a label.
-    pub heading: Style,
     /// A value, path, flag, or placeholder.
     pub accent: Style,
     /// A secondary key or hint.
@@ -60,7 +58,6 @@ impl Theme {
         Self {
             brand: role(level, WHITE),
             title: role(level, TITLE),
-            heading: role(level, GREEN),
             accent: role(level, ACCENT),
             muted: role(level, MUTED),
             info: role(level, INFO),
@@ -135,7 +132,7 @@ mod tests {
         let theme = Theme::new(Level::None);
         assert!(theme.accent.is_plain());
         assert!(theme.brand.is_plain());
-        assert_eq!(paint(theme.heading, "x"), "x");
+        assert_eq!(paint(theme.title, "x"), "x");
         assert_eq!(theme.field("k", "v"), "k: v");
     }
 
