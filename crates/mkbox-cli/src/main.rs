@@ -465,6 +465,97 @@ fn selected_action(cli: &Cli) -> Result<Option<Action>, CliError> {
     Ok(chosen)
 }
 
+struct HealthCheck {
+    name: &'static str,
+    status: &'static str,
+    detail: String,
+    remedy: Option<String>,
+}
+
+fn health_checks(
+    platform: Platform,
+    availability: mkbox::Availability,
+    resolution: &mkbox::Resolution,
+    options: &mkbox::BackendOptions,
+) -> Vec<HealthCheck> {
+    let mut checks = Vec::new();
+    match platform {
+        Platform::Linux => {
+            checks.push(HealthCheck {
+                name: "bubblewrap",
+                status: if availability.bwrap { "ok" } else { "missing" },
+                detail: if availability.bwrap {
+                    "found on PATH".to_owned()
+                } else {
+                    "bubblewrap is not installed".to_owned()
+                },
+                remedy: (!availability.bwrap).then(|| {
+                    "install bubblewrap with your package manager to use the primary Linux backend"
+                        .to_owned()
+                }),
+            });
+            checks.push(HealthCheck {
+                name: "landlock",
+                status: if availability.landlock {
+                    "ok"
+                } else {
+                    "missing"
+                },
+                detail: if availability.landlock {
+                    "the kernel supports Landlock".to_owned()
+                } else {
+                    "this kernel does not support Landlock".to_owned()
+                },
+                remedy: (!availability.landlock)
+                    .then(|| "use a Linux 5.13 or newer kernel with Landlock enabled".to_owned()),
+            });
+        }
+        Platform::Macos => {
+            let present = std::path::Path::new("/usr/bin/sandbox-exec").is_file();
+            checks.push(HealthCheck {
+                name: "sandbox-exec",
+                status: if present { "ok" } else { "missing" },
+                detail: "/usr/bin/sandbox-exec".to_owned(),
+                remedy: (!present).then(|| "reinstall macOS seatbelt support".to_owned()),
+            });
+        }
+        Platform::Windows => {
+            checks.push(HealthCheck {
+                name: "elevated account",
+                status: if availability.elevated_provisioned {
+                    "ok"
+                } else {
+                    "missing"
+                },
+                detail: "the provisioned sandbox account and WFP fence".to_owned(),
+                remedy: (!availability.elevated_provisioned)
+                    .then(|| "run mkbox --setup install from an administrator shell".to_owned()),
+            });
+            checks.push(HealthCheck {
+                name: "psec",
+                status: if availability.psec { "ok" } else { "missing" },
+                detail: "Process Security Environment APIs".to_owned(),
+                remedy: None,
+            });
+        }
+    }
+    match mkbox::check_prerequisite(resolution.tier, availability, options) {
+        Ok(()) => checks.push(HealthCheck {
+            name: "selected backend",
+            status: "ok",
+            detail: format!("{:?} is ready", resolution.tier),
+            remedy: None,
+        }),
+        Err(error) => checks.push(HealthCheck {
+            name: "selected backend",
+            status: "fail",
+            detail: error.to_string(),
+            remedy: error_hint(&CliError::Sandbox(error)).map(str::to_owned),
+        }),
+    }
+    checks
+}
+
 fn health(cli: &Cli) -> Result<(), CliError> {
     let config = load_config(cli)?;
     let policy = config.policy(cli.profile.as_deref())?;
@@ -472,6 +563,12 @@ fn health(cli: &Cli) -> Result<(), CliError> {
     let platform = Platform::current();
     let availability = availability(&config);
     let resolution = resolve(selection, platform, availability, &policy)?;
+    let checks = health_checks(
+        platform,
+        availability,
+        &resolution,
+        &config.backend_options(),
+    );
 
     if cli.json {
         let payload = serde_json::json!({
@@ -490,6 +587,15 @@ fn health(cli: &Cli) -> Result<(), CliError> {
                 "network": format!("{:?}", resolution.capabilities.network),
                 "needs_provisioning": resolution.capabilities.needs_provisioning,
             },
+            "checks": checks
+                .iter()
+                .map(|check| serde_json::json!({
+                    "name": check.name,
+                    "status": check.status,
+                    "detail": check.detail,
+                    "remedy": check.remedy,
+                }))
+                .collect::<Vec<_>>(),
         });
         println!("{payload}");
     } else {
@@ -517,6 +623,18 @@ fn health(cli: &Cli) -> Result<(), CliError> {
         );
         for reason in &resolution.degraded {
             println!("{}", theme.field("degraded", &format!("{reason:?}")));
+        }
+        for check in &checks {
+            println!(
+                "{}",
+                theme.field(
+                    &format!("check {}: {}", check.name, check.status),
+                    &check.detail
+                )
+            );
+            if let Some(remedy) = &check.remedy {
+                println!("{}", theme.field("remedy", remedy));
+            }
         }
     }
     Ok(())
@@ -884,7 +1002,7 @@ mod tests {
     use super::{
         BackendArg, CONFIG_CANDIDATES, Cli, CliError, DEFAULT_CONFIG, SetupAction,
         USER_CONFIG_CANDIDATES, absolute_dir, config_path, degraded_note, discover_in, error_hint,
-        report_violations, run, run_json, selection, style,
+        health_checks, report_violations, run, run_json, selection, style,
     };
     use clap::Parser;
     use mkbox::{BackendSelection, Config, DegradedReason, Platform, Violation, ViolationAction};
@@ -1000,6 +1118,25 @@ mod tests {
     #[test]
     fn health_prints_text_without_json() {
         assert!(run(&parse(&["mkbox", "--health"])).is_ok());
+    }
+
+    #[test]
+    fn health_checks_report_the_selected_backend() {
+        let availability = mkbox::availability();
+        let resolution = mkbox::resolve(
+            BackendSelection::Auto,
+            Platform::current(),
+            availability,
+            &mkbox::SandboxPolicy::default(),
+        )
+        .expect("resolve");
+        let checks = health_checks(
+            Platform::current(),
+            availability,
+            &resolution,
+            &mkbox::BackendOptions::default(),
+        );
+        assert!(checks.iter().any(|check| check.name == "selected backend"));
     }
 
     #[test]
