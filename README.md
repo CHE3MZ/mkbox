@@ -8,6 +8,19 @@
 
 Mkbox is a tool that lets you do sandboxing on all three major operating systems!
 
+# Backends
+
+## All of the supported sandboxing backends:
+
+| Backend    | Windows | MacOS | Linux | Prerequisites  |
+|------------|---------|-------|-------|----------------|
+| bubblewrap | ✖       | ✖    | ✔    | Bwrap Installed |
+| landlock   | ✖       | ✖    | ✔    | None            |
+| seatbelt   | ✖       | ✔    | ✖    | None            |
+| PSEC       | ✔       | ✖    | ✖    | PSEC available  |
+| elevated   | ✔       | ✖    | ✖    | The setup flag  |
+| restricted | ✔       | ✖    | ✖    | None            |
+
 # License
 
 this project is licensed under the [MIT License](LICENSE).
