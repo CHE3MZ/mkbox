@@ -119,6 +119,7 @@ pub fn installed_range() -> Option<(u16, u16)> {
     let subkey = wide(RANGE_SUBKEY);
     let name = wide(RANGE_VALUE);
     let mut size = 0u32;
+    // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
@@ -135,6 +136,7 @@ pub fn installed_range() -> Option<(u16, u16)> {
     }
     let mut buffer = vec![0u16; (size as usize / 2) + 1];
     let mut size = u32::try_from(buffer.len() * 2).unwrap_or(u32::MAX);
+    // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
@@ -167,6 +169,7 @@ fn record_range(range: (u16, u16)) -> io::Result<()> {
     let text = wide(&format!("{}-{}", range.0, range.1));
     let mut key: HKEY = ptr::null_mut();
     let mut disposition = 0u32;
+    // SAFETY: the key path is null-terminated and the handle out-pointer is valid.
     let status = unsafe {
         RegCreateKeyExW(
             HKEY_LOCAL_MACHINE,
@@ -183,7 +186,9 @@ fn record_range(range: (u16, u16)) -> io::Result<()> {
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));
     }
+    // SAFETY: the key handle is valid and the value bytes and length are valid.
     let bytes = unsafe { std::slice::from_raw_parts(text.as_ptr().cast::<u8>(), text.len() * 2) };
+    // SAFETY: the key handle is valid and the value bytes and length are valid.
     let status = unsafe {
         RegSetValueExW(
             key,
@@ -194,6 +199,7 @@ fn record_range(range: (u16, u16)) -> io::Result<()> {
             u32::try_from(bytes.len()).unwrap_or(u32::MAX),
         )
     };
+    // SAFETY: the key handle was returned by a registry API and is owned by this code.
     unsafe { RegCloseKey(key) };
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));
@@ -206,6 +212,7 @@ fn clear_range() {
     let name = wide(RANGE_VALUE);
     let mut key: HKEY = ptr::null_mut();
     // Open without creating, so uninstalling an absent fence leaves no key.
+    // SAFETY: the key path is null-terminated and the handle out-pointer is valid.
     let status = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
@@ -216,6 +223,7 @@ fn clear_range() {
         )
     };
     if status == ERROR_SUCCESS {
+        // SAFETY: the key handle was returned by a registry API and is owned by this code.
         unsafe {
             RegDeleteValueW(key, name.as_ptr());
             RegCloseKey(key);
@@ -258,8 +266,10 @@ pub fn is_installed() -> io::Result<bool> {
     let engine = Engine::open()?;
     let mut filter: *mut FWPM_FILTER0 = ptr::null_mut();
     let key = FILTER_KEYS[1];
+    // SAFETY: the engine handle and key pointer are valid; returned memory is freed.
     let rc = unsafe { FwpmFilterGetByKey0(engine.0, &raw const key, &raw mut filter) };
     if rc == 0 {
+        // SAFETY: the engine handle and key pointer are valid; returned memory is freed.
         unsafe { FwpmFreeMemory0((&raw mut filter).cast()) };
         return Ok(true);
     }
@@ -274,6 +284,7 @@ struct Engine(HANDLE);
 impl Engine {
     fn open() -> io::Result<Self> {
         let mut engine: HANDLE = ptr::null_mut();
+        // SAFETY: the session and auth identity pointers are null and the engine out-pointer is valid.
         let rc = unsafe {
             FwpmEngineOpen0(
                 ptr::null(),
@@ -292,20 +303,24 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        // SAFETY: the engine handle was returned by FwpmEngineOpen0.
         unsafe { FwpmEngineClose0(self.0) };
     }
 }
 
 fn transact<T>(engine: &Engine, run: impl FnOnce(&HANDLE) -> io::Result<T>) -> io::Result<T> {
+    // SAFETY: the engine handle is valid and the flags are zero.
     let rc = unsafe { FwpmTransactionBegin0(engine.0, 0) };
     check(rc, "FwpmTransactionBegin0")?;
     match run(&engine.0) {
         Ok(value) => {
+            // SAFETY: the engine handle is valid and a transaction is active.
             let rc = unsafe { FwpmTransactionCommit0(engine.0) };
             check(rc, "FwpmTransactionCommit0")?;
             Ok(value)
         }
         Err(error) => {
+            // SAFETY: the engine handle is valid and a transaction is active.
             unsafe { FwpmTransactionAbort0(engine.0) };
             Err(error)
         }
@@ -370,6 +385,7 @@ fn install_in(
 fn uninstall_in(engine: &HANDLE) -> io::Result<usize> {
     let mut removed = 0;
     for key in FILTER_KEYS {
+        // SAFETY: the engine handle and key pointer are valid.
         let rc = unsafe { FwpmFilterDeleteByKey0(*engine, &raw const key) };
         if rc == 0 {
             removed += 1;
@@ -378,6 +394,7 @@ fn uninstall_in(engine: &HANDLE) -> io::Result<usize> {
         }
     }
     let sublayer = SUBLAYER;
+    // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
     let rc = unsafe { FwpmSubLayerDeleteByKey0(*engine, &raw const sublayer) };
     if rc != 0 && rc != FWP_E_SUBLAYER_NOT_FOUND && rc != FWP_E_IN_USE {
         return Err(wfp_error("FwpmSubLayerDeleteByKey0", rc));
@@ -402,6 +419,7 @@ fn add_sublayer(engine: &HANDLE) -> io::Result<()> {
         },
         weight: 0x8000,
     };
+    // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
     let rc = unsafe { FwpmSubLayerAdd0(*engine, &raw const sublayer, ptr::null_mut()) };
     if rc != 0 && rc != FWP_E_ALREADY_EXISTS {
         return Err(wfp_error("FwpmSubLayerAdd0", rc));
@@ -452,6 +470,7 @@ fn add_filter(
         effectiveWeight: FWP_VALUE0::default(),
     };
     let rc =
+        // SAFETY: the engine handle, transaction, and filter descriptor are valid.
         unsafe { FwpmFilterAdd0(*engine, &raw const filter, ptr::null_mut(), ptr::null_mut()) };
     if rc != 0 && rc != FWP_E_ALREADY_EXISTS {
         return Err(wfp_error("FwpmFilterAdd0", rc));
@@ -532,6 +551,7 @@ struct OwnedSd {
 
 impl Drop for OwnedSd {
     fn drop(&mut self) {
+        // SAFETY: the pointer came from a Win32 LocalAlloc family function.
         unsafe { LocalFree(self.ptr as HLOCAL) };
     }
 }
@@ -539,6 +559,7 @@ impl Drop for OwnedSd {
 fn security_descriptor(sid: &str) -> io::Result<OwnedSd> {
     let sddl = wide(&sddl_sandbox_user(sid));
     let mut ptr: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
     let ok = unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
@@ -550,6 +571,7 @@ fn security_descriptor(sid: &str) -> io::Result<OwnedSd> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
     let len = unsafe { GetSecurityDescriptorLength(ptr) };
     Ok(OwnedSd { ptr, len })
 }

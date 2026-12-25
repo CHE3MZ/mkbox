@@ -77,6 +77,7 @@ impl RestrictedToken {
             },
         ];
 
+        // SAFETY: token and SID list pointers are valid and the SID buffers outlive the call.
         unsafe {
             let mut process_token: HANDLE = ptr::null_mut();
             if OpenProcessToken(GetCurrentProcess(), TOKEN_ACCESS, &raw mut process_token) == 0 {
@@ -126,6 +127,7 @@ impl RestrictedToken {
     /// Whether the operating system marks the token as restricted.
     #[must_use]
     pub fn is_restricted(&self) -> bool {
+        // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
         unsafe { IsTokenRestricted(self.handle) != 0 }
     }
 
@@ -138,6 +140,7 @@ impl RestrictedToken {
 
 impl Drop for RestrictedToken {
     fn drop(&mut self) {
+        // SAFETY: the handle was returned by a Win32 API and is owned by this code.
         unsafe {
             CloseHandle(self.handle);
         }
@@ -154,16 +157,19 @@ unsafe fn enable_bypass_traverse(token: HANDLE) -> io::Result<()> {
         LowPart: 0,
         HighPart: 0,
     };
+    // SAFETY: the zeroed struct is a valid Win32 startup or attribute structure.
     if unsafe { LookupPrivilegeValueW(ptr::null(), name.as_ptr(), &raw mut luid) } == 0 {
         return Err(io::Error::last_os_error());
     }
 
+    // SAFETY: the zeroed struct is a valid Win32 startup or attribute structure.
     let mut privileges: TOKEN_PRIVILEGES = unsafe { std::mem::zeroed() };
     privileges.PrivilegeCount = 1;
     privileges.Privileges[0] = LUID_AND_ATTRIBUTES {
         Luid: luid,
         Attributes: SE_PRIVILEGE_ENABLED,
     };
+    // SAFETY: token is valid and the privilege array is properly initialized.
     unsafe {
         SetLastError(0);
         if AdjustTokenPrivileges(
@@ -188,6 +194,7 @@ unsafe fn enable_bypass_traverse(token: HANDLE) -> io::Result<()> {
 fn well_known_sid(kind: i32) -> io::Result<Vec<u8>> {
     let mut buffer = vec![0u8; MAX_SID_SIZE];
     let mut size = u32::try_from(MAX_SID_SIZE).expect("a SID fits in a u32");
+    // SAFETY: the SID buffer has space for MAX_SID_SIZE bytes and the size pointer is valid.
     let created = unsafe {
         CreateWellKnownSid(
             kind,

@@ -69,6 +69,7 @@ impl SandboxProcess {
     /// The process id.
     #[must_use]
     pub fn id(&self) -> u32 {
+        // SAFETY: the process handle is valid.
         unsafe { GetProcessId(self.process) }
     }
 
@@ -79,8 +80,10 @@ impl SandboxProcess {
     /// Returns the last operating system error when the exit code cannot be
     /// read.
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        // SAFETY: the process handle is valid and the wait is bounded by INFINITE or zero.
         unsafe { WaitForSingleObject(self.process, INFINITE) };
         let mut code = 0u32;
+        // SAFETY: the process handle is valid and the code out-pointer is writable.
         if unsafe { GetExitCodeProcess(self.process, &raw mut code) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -94,10 +97,12 @@ impl SandboxProcess {
     /// Returns the last operating system error when the exit code cannot be
     /// read.
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        // SAFETY: the process handle is valid and the zero timeout returns immediately.
         match unsafe { WaitForSingleObject(self.process, 0) } {
             WAIT_TIMEOUT => Ok(None),
             WAIT_OBJECT_0 => {
                 let mut code = 0u32;
+                // SAFETY: the process handle is valid and the code out-pointer is writable.
                 if unsafe { GetExitCodeProcess(self.process, &raw mut code) } == 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -119,6 +124,7 @@ impl SandboxProcess {
     /// Returns the last operating system error when the job cannot be
     /// terminated.
     pub fn kill(&mut self) -> io::Result<()> {
+        // SAFETY: the job handle is valid.
         if unsafe { TerminateJobObject(self.job, 1) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -128,6 +134,7 @@ impl SandboxProcess {
 
 impl Drop for SandboxProcess {
     fn drop(&mut self) {
+        // SAFETY: the handle was returned by a Win32 API and is owned by this code.
         unsafe {
             TerminateJobObject(self.job, 0);
             CloseHandle(self.process);
@@ -179,6 +186,7 @@ pub fn spawn(
         &mut desktop,
         with_profile,
     );
+    // SAFETY: the handle was returned by a Win32 API and is owned by this code.
     unsafe { CloseHandle(write) };
     let (process, job) = launched?;
     Ok(SandboxProcess::new(
@@ -198,9 +206,11 @@ pub(crate) fn create_output_pipe() -> io::Result<(std::fs::File, HANDLE)> {
     };
     let mut read: HANDLE = ptr::null_mut();
     let mut write: HANDLE = ptr::null_mut();
+    // SAFETY: the security attributes and both handle out-pointers are valid.
     if unsafe { CreatePipe(&raw mut read, &raw mut write, &raw mut attributes, 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: the handle was returned by CreatePipe and is now owned by the File.
     let file = unsafe { std::fs::File::from_raw_handle(read) };
     Ok((file, write))
 }
@@ -260,6 +270,7 @@ pub fn spawn_restricted(
         write,
         &mut desktop,
     );
+    // SAFETY: the handle was returned by a Win32 API and is owned by this code.
     unsafe { CloseHandle(write) };
     let (process, job) = launched?;
     Ok(SandboxProcess::new(
@@ -293,15 +304,19 @@ fn launch_restricted(
 
     let job = create_job()?;
 
+    // SAFETY: the standard handle constant is valid and the returned handle is used as-is.
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(u32::MAX);
     startup.dwFlags = STARTF_USESTDHANDLES;
+    // SAFETY: token, command line, directory, startup info, and process info pointers are valid and null-terminated.
     startup.hStdInput = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     startup.hStdOutput = output;
     startup.hStdError = output;
     startup.lpDesktop = desktop.startup_desktop();
+    // SAFETY: token, command line, directory, startup info, and process info pointers are valid and null-terminated.
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
+    // SAFETY: token, command line, directory, startup info, and process info pointers are valid and null-terminated.
     let created = unsafe {
         CreateProcessAsUserW(
             token.handle(),
@@ -319,10 +334,12 @@ fn launch_restricted(
     };
     if created == 0 {
         let error = io::Error::last_os_error();
+        // SAFETY: the handle was returned by a Win32 API and is owned by this code.
         unsafe { CloseHandle(job) };
         return Err(error);
     }
 
+    // SAFETY: the handle was returned by a Win32 API and is owned by this code.
     unsafe {
         AssignProcessToJobObject(job, info.hProcess);
         ResumeThread(info.hThread);
@@ -364,15 +381,19 @@ fn launch(
 
     let job = create_job()?;
 
+    // SAFETY: the standard handle constant is valid and the returned handle is used as-is.
     let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
     startup.cb = u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(u32::MAX);
     startup.dwFlags = STARTF_USESTDHANDLES;
+    // SAFETY: user, password, command line, directory, startup info, and process info pointers are valid and null-terminated.
     startup.hStdInput = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     startup.hStdOutput = output;
     startup.hStdError = output;
     startup.lpDesktop = desktop.startup_desktop();
+    // SAFETY: user, password, command line, directory, startup info, and process info pointers are valid and null-terminated.
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
+    // SAFETY: user, password, command line, directory, startup info, and process info pointers are valid and null-terminated.
     let created = unsafe {
         CreateProcessWithLogonW(
             user.as_ptr(),
@@ -390,10 +411,12 @@ fn launch(
     };
     if created == 0 {
         let error = io::Error::last_os_error();
+        // SAFETY: the handle was returned by a Win32 API and is owned by this code.
         unsafe { CloseHandle(job) };
         return Err(error);
     }
 
+    // SAFETY: the handle was returned by a Win32 API and is owned by this code.
     unsafe {
         AssignProcessToJobObject(job, info.hProcess);
         ResumeThread(info.hThread);
@@ -430,14 +453,17 @@ fn grant_working_directory(cwd: &Path, sid: &Sid) {
 }
 
 pub(crate) fn create_job() -> io::Result<HANDLE> {
+    // SAFETY: the attributes pointer is null and the name is null.
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if job.is_null() {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: the job handle and extended limit info match the information class.
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     let length = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
         .unwrap_or(u32::MAX);
+    // SAFETY: the job handle and extended limit info match the information class.
     let configured = unsafe {
         SetInformationJobObject(
             job,
@@ -448,6 +474,7 @@ pub(crate) fn create_job() -> io::Result<HANDLE> {
     };
     if configured == 0 {
         let error = io::Error::last_os_error();
+        // SAFETY: the handle was returned by a Win32 API and is owned by this code.
         unsafe { CloseHandle(job) };
         return Err(error);
     }
@@ -748,6 +775,7 @@ mod tests {
             .chain(std::iter::once(0))
             .collect();
         let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: the null pointer is used only for optional Win32 parameters.
         let converted = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
@@ -761,6 +789,7 @@ mod tests {
         let mut present = 0i32;
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut defaulted = 0i32;
+        // SAFETY: the descriptor pointer is valid and the ACL out-pointer is writable.
         unsafe {
             GetSecurityDescriptorDacl(
                 descriptor,
@@ -774,6 +803,7 @@ mod tests {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
+        // SAFETY: the path is null-terminated and the ACL is valid.
         let status = unsafe {
             SetNamedSecurityInfoW(
                 wide.as_ptr().cast_mut(),
@@ -785,6 +815,7 @@ mod tests {
                 std::ptr::null_mut(),
             )
         };
+        // SAFETY: the pointer came from a Win32 LocalAlloc family function.
         unsafe { LocalFree(descriptor as HLOCAL) };
         assert_eq!(status, 0, "set the sealing dacl");
     }

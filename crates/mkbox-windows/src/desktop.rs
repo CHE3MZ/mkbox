@@ -31,6 +31,7 @@ const DESKTOP_SDDL: &str = "D:(A;;GA;;;WD)(A;;GA;;;SY)";
 /// Returns the operating system error when the station or its access list
 /// cannot be reached.
 pub fn grant_on_window_station(sid: &Sid) -> io::Result<()> {
+    // SAFETY: returns a handle owned by the process, which is not closed here.
     let station = unsafe { GetProcessWindowStation() };
     if station.is_null() {
         return Err(io::Error::last_os_error());
@@ -65,6 +66,7 @@ impl PrivateDesktop {
             .collect();
 
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
         let converted = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl.as_ptr(),
@@ -82,6 +84,7 @@ impl PrivateDesktop {
             lpSecurityDescriptor: descriptor,
             bInheritHandle: 0,
         };
+        // SAFETY: the name and attributes are valid and the returned handle is owned here.
         let handle = unsafe {
             CreateDesktopW(
                 name_wide.as_ptr(),
@@ -92,6 +95,7 @@ impl PrivateDesktop {
                 &raw const attributes,
             )
         };
+        // SAFETY: the pointer came from a Win32 LocalAlloc family function.
         unsafe { LocalFree(descriptor as HLOCAL) };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
@@ -112,6 +116,7 @@ impl PrivateDesktop {
 
 impl Drop for PrivateDesktop {
     fn drop(&mut self) {
+        // SAFETY: the desktop handle was returned by this module.
         unsafe {
             CloseDesktop(self.handle);
         }

@@ -51,6 +51,7 @@ fn write(path: &Path, sid: &Sid) -> io::Result<()> {
 
 fn random() -> io::Result<Sid> {
     let mut bytes = [0u8; 16];
+    // SAFETY: the buffer pointer and length are valid for the requested random bytes.
     let status = unsafe {
         BCryptGenRandom(
             ptr::null_mut(),

@@ -43,6 +43,7 @@ fn read_string(name: &str) -> io::Result<String> {
     let value: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
 
     let mut size: u32 = 0;
+    // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
@@ -60,6 +61,7 @@ fn read_string(name: &str) -> io::Result<String> {
 
     let mut buffer = vec![0u16; (size as usize / 2) + 1];
     let mut size = u32::try_from(buffer.len() * 2).unwrap_or(u32::MAX);
+    // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
@@ -88,6 +90,7 @@ fn unprotect(protected: &[u8]) -> io::Result<String> {
         pbData: protected.as_ptr().cast_mut(),
     };
     let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: the ciphertext blob and output descriptor are valid.
     let ok = unsafe {
         CryptUnprotectData(
             &raw const input,
@@ -102,8 +105,10 @@ fn unprotect(protected: &[u8]) -> io::Result<String> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: the pointer came from a Win32 LocalAlloc family function.
     let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
     let text = String::from_utf8_lossy(bytes).into_owned();
+    // SAFETY: the pointer came from a Win32 LocalAlloc family function.
     unsafe { LocalFree(output.pbData as HLOCAL) };
     Ok(text)
 }

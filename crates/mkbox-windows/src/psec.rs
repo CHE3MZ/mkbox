@@ -194,12 +194,15 @@ fn load() -> Option<Api> {
     // SAFETY: each pointer resolved from the named export and transmuted to the
     // signature the header declares.
     Some(Api {
+        // SAFETY: the export address matches the declared function signature.
         create: unsafe {
             std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateFn>(create)
         },
+        // SAFETY: the export address matches the declared function signature.
         query: unsafe {
             std::mem::transmute::<unsafe extern "system" fn() -> isize, QueryFn>(query)
         },
+        // SAFETY: the export address matches the declared function signature.
         close: unsafe {
             std::mem::transmute::<unsafe extern "system" fn() -> isize, CloseFn>(close)
         },
@@ -297,6 +300,7 @@ pub fn spawn(
     // SAFETY: the sizing call uses a null list and writes only the byte count.
     unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &raw mut size) };
     if size == 0 {
+        // SAFETY: the pipe write handle was returned by create_output_pipe and is owned here.
         unsafe { CloseHandle(write) };
         return Err(io::Error::last_os_error());
     }
@@ -307,6 +311,7 @@ pub fn spawn(
     let initialized = unsafe { InitializeProcThreadAttributeList(list, 1, 0, &raw mut size) };
     if initialized == 0 {
         let error = io::Error::last_os_error();
+        // SAFETY: the handle was returned by a Win32 API and is owned by this code.
         unsafe { CloseHandle(write) };
         return Err(error);
     }
@@ -324,6 +329,7 @@ pub fn spawn(
     };
     if updated == 0 {
         let error = io::Error::last_os_error();
+        // SAFETY: the handle was returned by a Win32 API and is owned by this code.
         unsafe {
             DeleteProcThreadAttributeList(list);
             CloseHandle(write);
@@ -331,16 +337,20 @@ pub fn spawn(
         return Err(error);
     }
 
+    // SAFETY: the standard handle constant is valid and the returned handle is used as-is.
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     startup.StartupInfo.cb =
         u32::try_from(std::mem::size_of::<STARTUPINFOEXW>()).unwrap_or(u32::MAX);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    // SAFETY: application, command line, directory, startup info, and process info pointers are valid and null-terminated.
     startup.StartupInfo.hStdInput = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
     startup.StartupInfo.hStdOutput = write;
     startup.StartupInfo.hStdError = write;
     startup.lpAttributeList = list;
+    // SAFETY: application, command line, directory, startup info, and process info pointers are valid and null-terminated.
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
+    // SAFETY: application, command line, directory, startup info, and process info pointers are valid and null-terminated.
     let created = unsafe {
         CreateProcessW(
             application.as_ref().map_or(ptr::null(), Vec::as_ptr),
@@ -355,6 +365,7 @@ pub fn spawn(
             &raw mut info,
         )
     };
+    // SAFETY: the handle was returned by a Win32 API and is owned by this code.
     unsafe {
         DeleteProcThreadAttributeList(list);
         CloseHandle(write);
@@ -362,6 +373,7 @@ pub fn spawn(
     if created == 0 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: the handle was returned by a Win32 API and is owned by this code.
     unsafe {
         AssignProcessToJobObject(job, info.hProcess);
         ResumeThread(info.hThread);

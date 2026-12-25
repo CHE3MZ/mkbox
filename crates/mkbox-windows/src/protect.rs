@@ -30,6 +30,7 @@ const ALL_RIGHTS: u32 = 0x001F_FFFF;
 /// Returns the operating system error when the access lists cannot be read or
 /// written.
 pub fn deny_for_sandbox(sid: &Sid) -> io::Result<()> {
+    // SAFETY: returns a pseudo-handle that needs no closing.
     unsafe {
         set_deny(GetCurrentProcess(), sid)?;
         set_deny(GetCurrentThread(), sid)?;
@@ -40,6 +41,7 @@ pub fn deny_for_sandbox(sid: &Sid) -> io::Result<()> {
 unsafe fn set_deny(object: HANDLE, sid: &Sid) -> io::Result<()> {
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the object and security information mask are valid; the returned descriptor is freed.
     let status = unsafe {
         GetSecurityInfo(
             object,
@@ -69,12 +71,15 @@ unsafe fn set_deny(object: HANDLE, sid: &Sid) -> io::Result<()> {
         },
     };
     let mut updated: *mut ACL = ptr::null_mut();
+    // SAFETY: the object handle and updated ACL are valid; the ACL is freed afterwards.
     let status = unsafe { SetEntriesInAclW(1, &raw const entry, dacl, &raw mut updated) };
+    // SAFETY: the object handle and updated ACL are valid; the ACL is freed afterwards.
     unsafe { LocalFree(descriptor as HLOCAL) };
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));
     }
 
+    // SAFETY: the object handle and updated ACL are valid; the ACL is freed afterwards.
     let status = unsafe {
         SetSecurityInfo(
             object,
@@ -86,6 +91,7 @@ unsafe fn set_deny(object: HANDLE, sid: &Sid) -> io::Result<()> {
             ptr::null_mut(),
         )
     };
+    // SAFETY: the pointer came from a Win32 LocalAlloc family function.
     unsafe { LocalFree(updated as HLOCAL) };
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));

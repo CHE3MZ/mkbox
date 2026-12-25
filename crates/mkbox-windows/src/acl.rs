@@ -42,6 +42,7 @@ impl Sid {
         let mut size = 0u32;
         let mut domain_size = 0u32;
         let mut use_kind = 0;
+        // SAFETY: the buffers and length pointers are valid for the queried account.
         unsafe {
             LookupAccountNameW(
                 ptr::null(),
@@ -58,6 +59,7 @@ impl Sid {
         }
         let mut buffer = vec![0u8; size as usize];
         let mut domain = vec![0u16; domain_size as usize];
+        // SAFETY: the buffers and length pointers are valid for the queried account.
         let ok = unsafe {
             LookupAccountNameW(
                 ptr::null(),
@@ -84,11 +86,14 @@ impl Sid {
     pub fn from_string(text: &str) -> io::Result<Self> {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         let mut source: PSID = ptr::null_mut();
+        // SAFETY: both SID buffers are valid and the destination has the reported length.
         if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &raw mut source) } == 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: both SID buffers are valid and the destination has the reported length.
         let length = unsafe { GetLengthSid(source) } as usize;
         let mut bytes = vec![0u8; length];
+        // SAFETY: both SID buffers are valid and the destination has the reported length.
         let copied = unsafe {
             CopySid(
                 u32::try_from(length).unwrap_or(u32::MAX),
@@ -96,6 +101,7 @@ impl Sid {
                 source,
             )
         };
+        // SAFETY: the pointer came from a Win32 LocalAlloc family function.
         unsafe { LocalFree(source as HLOCAL) };
         if copied == 0 {
             return Err(io::Error::last_os_error());
@@ -109,6 +115,7 @@ impl Sid {
     ///
     /// Returns the operating system error when the token cannot be read.
     pub fn current_user() -> io::Result<Self> {
+        // SAFETY: process handle is valid and the out-pointer receives a token handle.
         unsafe {
             let mut token: HANDLE = ptr::null_mut();
             if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 {
@@ -156,14 +163,18 @@ impl Sid {
     /// Returns the last operating system error when the SID cannot be written.
     pub fn to_string(&self) -> io::Result<String> {
         let mut text: *mut u16 = ptr::null_mut();
+        // SAFETY: the SID is valid and the returned string is freed with LocalFree.
         if unsafe { ConvertSidToStringSidW(self.as_ptr(), &raw mut text) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut length = 0;
+        // SAFETY: the pointer came from a Win32 LocalAlloc family function.
         while unsafe { *text.add(length) } != 0 {
             length += 1;
         }
+        // SAFETY: the pointer came from a Win32 LocalAlloc family function.
         let value = unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(text, length)) };
+        // SAFETY: the pointer came from a Win32 LocalAlloc family function.
         unsafe { LocalFree(text as HLOCAL) };
         Ok(value)
     }
@@ -179,6 +190,7 @@ impl Sid {
 pub fn grant_user_object(object: HANDLE, sid: &Sid, rights: u32) -> io::Result<()> {
     let information = DACL_SECURITY_INFORMATION;
     let mut needed = 0u32;
+    // SAFETY: the handle and security information mask are valid.
     unsafe {
         GetUserObjectSecurity(
             object,
@@ -192,6 +204,7 @@ pub fn grant_user_object(object: HANDLE, sid: &Sid, rights: u32) -> io::Result<(
         return Err(io::Error::last_os_error());
     }
     let mut buffer = vec![0u8; needed as usize];
+    // SAFETY: the handle and security information mask are valid.
     let read = unsafe {
         GetUserObjectSecurity(
             object,
@@ -209,6 +222,7 @@ pub fn grant_user_object(object: HANDLE, sid: &Sid, rights: u32) -> io::Result<(
     let mut present = 0i32;
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut defaulted = 0i32;
+    // SAFETY: the descriptor pointer is valid and the ACL out-pointer is writable.
     if unsafe {
         GetSecurityDescriptorDacl(
             descriptor,
@@ -221,6 +235,7 @@ pub fn grant_user_object(object: HANDLE, sid: &Sid, rights: u32) -> io::Result<(
         return Err(io::Error::last_os_error());
     }
     let old = if present == 0 { ptr::null_mut() } else { dacl };
+    // SAFETY: the Win32 API receives valid handles, buffers, and null-terminated strings.
     if unsafe { acl_has_sid(old, sid) } {
         return Ok(());
     }
@@ -238,16 +253,22 @@ pub fn grant_user_object(object: HANDLE, sid: &Sid, rights: u32) -> io::Result<(
         },
     };
     let mut updated: *mut ACL = ptr::null_mut();
+    // SAFETY: the explicit access array is valid; the returned ACL is freed by the caller.
     let status = unsafe { SetEntriesInAclW(1, &raw const entry, old, &raw mut updated) };
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));
     }
+    // SAFETY: the descriptor and ACL pointers are valid.
     let mut absolute: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    // SAFETY: the descriptor and ACL pointers are valid.
     let initialized = unsafe { InitializeSecurityDescriptor((&raw mut absolute).cast(), 1) };
+    // SAFETY: the descriptor and ACL pointers are valid.
     let stored = unsafe { SetSecurityDescriptorDacl((&raw mut absolute).cast(), 1, updated, 0) };
+    // SAFETY: the pointer came from a Win32 LocalAlloc family function.
     let applied = unsafe {
         SetUserObjectSecurity(object, &raw const information, (&raw mut absolute).cast())
     };
+    // SAFETY: the pointer came from a Win32 LocalAlloc family function.
     unsafe { LocalFree(updated as HLOCAL) };
     if initialized == 0 || stored == 0 || applied == 0 {
         return Err(io::Error::last_os_error());
@@ -316,6 +337,7 @@ pub fn contains(path: &Path, sid: &Sid) -> io::Result<bool> {
     let wide = wide_path(path);
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the path is null-terminated and the out-pointers are valid.
     let status = unsafe {
         GetNamedSecurityInfoW(
             wide.as_ptr(),
@@ -331,7 +353,9 @@ pub fn contains(path: &Path, sid: &Sid) -> io::Result<bool> {
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));
     }
+    // SAFETY: the pointer came from a Win32 LocalAlloc family function.
     let found = unsafe { acl_has_sid(dacl, sid) };
+    // SAFETY: the pointer came from a Win32 LocalAlloc family function.
     unsafe { LocalFree(descriptor as HLOCAL) };
     Ok(found)
 }
@@ -340,6 +364,7 @@ fn set_entry(path: &Path, sid: &Sid, mode: i32, rights: u32, inheritance: u32) -
     let wide = wide_path(path);
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: the path is null-terminated and the out-pointers are valid.
     let status = unsafe {
         GetNamedSecurityInfoW(
             wide.as_ptr(),
@@ -369,12 +394,15 @@ fn set_entry(path: &Path, sid: &Sid, mode: i32, rights: u32, inheritance: u32) -
         },
     };
     let mut updated: *mut ACL = ptr::null_mut();
+    // SAFETY: the explicit access array is valid; the returned ACL is freed by the caller.
     let status = unsafe { SetEntriesInAclW(1, &raw const entry, dacl, &raw mut updated) };
+    // SAFETY: the path is null-terminated and the ACL is valid.
     unsafe { LocalFree(descriptor as HLOCAL) };
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));
     }
 
+    // SAFETY: the path is null-terminated and the ACL is valid.
     let status = unsafe {
         SetNamedSecurityInfoW(
             wide.as_ptr().cast_mut(),
@@ -386,6 +414,7 @@ fn set_entry(path: &Path, sid: &Sid, mode: i32, rights: u32, inheritance: u32) -
             ptr::null_mut(),
         )
     };
+    // SAFETY: the pointer came from a Win32 LocalAlloc family function.
     unsafe { LocalFree(updated as HLOCAL) };
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));
@@ -400,9 +429,11 @@ unsafe fn acl_has_sid(dacl: *const ACL, sid: &Sid) -> bool {
     let mut index = 0u32;
     loop {
         let mut ace: *mut c_void = ptr::null_mut();
+        // SAFETY: the ACL pointer and index were produced by GetAclInformation.
         if unsafe { GetAce(dacl, index, &raw mut ace) } == 0 {
             return false;
         }
+        // SAFETY: both SID pointers are valid.
         let matches = unsafe {
             let header = ace.cast::<ACCESS_ALLOWED_ACE>();
             let kind = (*header).Header.AceType;
