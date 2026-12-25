@@ -1,4 +1,6 @@
 //! Network policy enforcement for mkbox.
+
+#![warn(missing_docs)]
 //!
 //! This crate turns a [`NetworkPolicy`] into enforcement. One listener serves
 //! both an HTTP proxy (`CONNECT` tunnels and plain absolute-form requests) and

@@ -1,4 +1,6 @@
 //! The Windows backend for mkbox.
+
+#![warn(missing_docs)]
 //!
 //! This crate holds the restricted-token, elevated-account, and PSEC paths. It
 //! is the only crate in the workspace that allows unsafe code, because the

@@ -1,4 +1,6 @@
 //! mkbox runs processes under operating system native confinement.
+
+#![warn(missing_docs)]
 //!
 //! You describe what a process may do with a policy, and mkbox picks the
 //! strongest backend the host can run. Filesystem and network rules are

@@ -1,4 +1,6 @@
 //! The Linux backend for mkbox.
+
+#![warn(missing_docs)]
 //!
 //! This crate builds the bubblewrap invocation that confines a process on
 //! Linux. Seccomp and Landlock support live here too.

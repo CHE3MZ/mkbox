@@ -1,4 +1,6 @@
 //! The macOS backend for mkbox.
+
+#![warn(missing_docs)]
 //!
 //! This crate turns a policy into a Seatbelt profile and builds the
 //! `/usr/bin/sandbox-exec` invocation that applies it. It uses the launcher

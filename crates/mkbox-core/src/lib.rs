@@ -1,4 +1,6 @@
 //! Core types shared by every mkbox crate.
+
+#![warn(missing_docs)]
 //!
 //! This crate holds the policy model, backend resolution, and the config
 //! layer. It uses only the standard library and no unsafe blocks, so the rest

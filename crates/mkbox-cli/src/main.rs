@@ -1,5 +1,7 @@
 //! The mkbox command line interface.
 
+#![warn(missing_docs)]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
