@@ -12,7 +12,6 @@ name = "mkbox"
 path = "src/main.rs"
 
 [dependencies]
-anstream = "1"
 anstyle = "1"
 anstyle-query = "1"
 clap.workspace = true
