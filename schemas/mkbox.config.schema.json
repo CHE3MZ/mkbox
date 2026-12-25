@@ -1,0 +1,395 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config",
+  "description": "A parsed config file.",
+  "type": "object",
+  "properties": {
+    "backend": {
+      "description": "The backend the caller asked for.",
+      "$ref": "#/$defs/BackendName"
+    },
+    "environment": {
+      "description": "The default environment handling.",
+      "$ref": "#/$defs/EnvironmentConfig"
+    },
+    "filesystem": {
+      "description": "The default filesystem policy.",
+      "$ref": "#/$defs/FilesystemConfig"
+    },
+    "linux": {
+      "description": "Linux backend tuning.",
+      "$ref": "#/$defs/LinuxConfig"
+    },
+    "macos": {
+      "description": "macOS backend tuning.",
+      "$ref": "#/$defs/MacosConfig"
+    },
+    "network": {
+      "description": "The default network policy.",
+      "$ref": "#/$defs/NetworkConfig"
+    },
+    "process": {
+      "description": "The default process settings.",
+      "$ref": "#/$defs/ProcessConfig"
+    },
+    "profiles": {
+      "description": "Named policies selected with a profile.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ProfileConfig"
+      }
+    },
+    "version": {
+      "description": "The schema version. Only [`CONFIG_VERSION`] is supported.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "violations": {
+      "description": "How violations are reported.",
+      "$ref": "#/$defs/ViolationsConfig"
+    },
+    "windows": {
+      "description": "Windows backend tuning.",
+      "$ref": "#/$defs/WindowsConfig"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version"
+  ],
+  "$defs": {
+    "BackendName": {
+      "description": "The backend name as written in a config file.",
+      "oneOf": [
+        {
+          "description": "Pick the strongest backend the host supports.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "The Linux bubblewrap backend.",
+          "type": "string",
+          "const": "bwrap"
+        },
+        {
+          "description": "The Linux Landlock backend.",
+          "type": "string",
+          "const": "landlock"
+        },
+        {
+          "description": "The macOS seatbelt backend.",
+          "type": "string",
+          "const": "seatbelt"
+        },
+        {
+          "description": "The Windows PSEC backend.",
+          "type": "string",
+          "const": "psec"
+        },
+        {
+          "description": "The provisioned Windows account.",
+          "type": "string",
+          "const": "elevated"
+        },
+        {
+          "description": "The account-free Windows backend.",
+          "type": "string",
+          "const": "restricted"
+        }
+      ]
+    },
+    "DomainRule": {
+      "description": "A host name, wildcard, or bracketed IP with an optional port.",
+      "type": "string"
+    },
+    "EnvironmentConfig": {
+      "description": "The environment block of a config file.",
+      "type": "object",
+      "properties": {
+        "inherit": {
+          "description": "Whether the child starts from the caller's environment.",
+          "type": "boolean",
+          "default": true
+        },
+        "set": {
+          "description": "Variables to set.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "unset": {
+          "description": "Variables to remove.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "FilesystemConfig": {
+      "description": "The filesystem block of a config file.",
+      "type": "object",
+      "properties": {
+        "allow_read": {
+          "description": "Paths re-allowed for reading inside a denied region.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PathEntry"
+          }
+        },
+        "allow_write": {
+          "description": "Paths that may be written.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PathEntry"
+          }
+        },
+        "deny_read": {
+          "description": "Paths that may not be read.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PathEntry"
+          }
+        },
+        "deny_write": {
+          "description": "Paths that may not be written.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PathEntry"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "IpCidr": {
+      "description": "An IP address range in CIDR notation.",
+      "type": "string"
+    },
+    "LinuxConfig": {
+      "description": "The Linux block of a config file.",
+      "type": "object",
+      "properties": {
+        "allow_nested_user_namespaces": {
+          "description": "Whether nested user namespaces are allowed.",
+          "type": "boolean",
+          "default": false
+        },
+        "bwrap_path": {
+          "description": "A specific bubblewrap path, or the system one.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "landlock": {
+          "description": "Whether the Landlock layer is applied.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "MacosConfig": {
+      "description": "The macOS block of a config file.",
+      "type": "object",
+      "properties": {
+        "allow_apple_events": {
+          "description": "Whether Apple events are allowed.",
+          "type": "boolean",
+          "default": false
+        },
+        "allow_mach_lookup": {
+          "description": "Mach service names the sandbox may look up.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "NetworkConfig": {
+      "description": "The network block of a config file.",
+      "type": "object",
+      "properties": {
+        "allow_local_binding": {
+          "description": "Whether the sandbox may bind and connect to local ports directly.",
+          "type": "boolean",
+          "default": false
+        },
+        "allow_unix_sockets": {
+          "description": "Unix socket paths the sandbox may use.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowed_domains": {
+          "description": "Hosts the sandbox may reach.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DomainRule"
+          }
+        },
+        "denied_domains": {
+          "description": "Hosts the sandbox may not reach.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DomainRule"
+          }
+        },
+        "deny_resolved_addresses": {
+          "description": "Address ranges an allowed hostname must not resolve to.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IpCidr"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "PathEntry": {
+      "description": "A path, a glob pattern, or the literal \"all\".",
+      "type": "string"
+    },
+    "ProcessConfig": {
+      "description": "The process block of a config file.",
+      "type": "object",
+      "properties": {
+        "timeout_seconds": {
+          "description": "The timeout in seconds, overridden by `--timeout`.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 300,
+          "minimum": 0
+        },
+        "workdir": {
+          "description": "The working directory, overridden by `--dir`.",
+          "type": "string",
+          "default": "."
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProfileConfig": {
+      "description": "One named profile.",
+      "type": "object",
+      "properties": {
+        "filesystem": {
+          "description": "The filesystem block this profile provides, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FilesystemConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "network": {
+          "description": "The network block this profile provides, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ViolationAction": {
+      "description": "What to do when the sandbox reports a violation.",
+      "oneOf": [
+        {
+          "description": "Report the violation and continue.",
+          "type": "string",
+          "const": "warn"
+        },
+        {
+          "description": "Treat the violation as a failure.",
+          "type": "string",
+          "const": "error"
+        }
+      ]
+    },
+    "ViolationsConfig": {
+      "description": "The violations block of a config file.",
+      "type": "object",
+      "properties": {
+        "on": {
+          "description": "How a violation is reported.",
+          "$ref": "#/$defs/ViolationAction"
+        }
+      },
+      "additionalProperties": false
+    },
+    "WindowsConfig": {
+      "description": "The Windows block of a config file.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "description": "The local account the elevated tier provisions and logs on as.",
+          "type": "string",
+          "default": "mkbox-sandbox"
+        },
+        "logon_with_profile": {
+          "description": "Load the sandbox account's profile for the elevated launch.\n\nOff by default so the launch neither creates nor loads a profile\ndirectory.",
+          "type": "boolean",
+          "default": false
+        },
+        "proxy_port_range": {
+          "description": "The proxy port range the setup installed the fence for.",
+          "type": "array",
+          "default": [
+            60080,
+            60089
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "tier": {
+          "description": "The tier to use. Consulted under `auto`; never overrides an explicit\nbackend.",
+          "$ref": "#/$defs/WindowsTier"
+        }
+      },
+      "additionalProperties": false
+    },
+    "WindowsTier": {
+      "description": "The Windows tier a config asks for.",
+      "oneOf": [
+        {
+          "description": "Let availability decide.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "The provisioned account with the WFP fence.",
+          "type": "string",
+          "const": "elevated"
+        },
+        {
+          "description": "The provisioned account without a fence.",
+          "type": "string",
+          "const": "restricted"
+        }
+      ]
+    }
+  }
+}

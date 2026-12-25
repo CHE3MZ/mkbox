@@ -21,6 +21,7 @@ use crate::policy::{
 pub const CONFIG_VERSION: u32 = 1;
 
 /// The backend name as written in a config file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BackendName {
@@ -56,6 +57,7 @@ impl From<BackendName> for Selection {
 }
 
 /// A parsed config file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -188,6 +190,7 @@ impl Config {
 }
 
 /// The filesystem block of a config file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FilesystemConfig {
@@ -219,6 +222,7 @@ impl FilesystemConfig {
 }
 
 /// The network block of a config file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkConfig {
@@ -254,6 +258,7 @@ impl NetworkConfig {
 }
 
 /// The environment block of a config file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnvironmentConfig {
@@ -279,6 +284,7 @@ impl Default for EnvironmentConfig {
 }
 
 /// The process block of a config file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessConfig {
@@ -300,6 +306,7 @@ impl Default for ProcessConfig {
 }
 
 /// The violations block of a config file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ViolationsConfig {
@@ -309,6 +316,7 @@ pub struct ViolationsConfig {
 }
 
 /// What to do when the sandbox reports a violation.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ViolationAction {
@@ -320,6 +328,7 @@ pub enum ViolationAction {
 }
 
 /// The Linux block of a config file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinuxConfig {
@@ -345,6 +354,7 @@ impl Default for LinuxConfig {
 }
 
 /// The macOS block of a config file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MacosConfig {
@@ -357,6 +367,7 @@ pub struct MacosConfig {
 }
 
 /// The Windows block of a config file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowsConfig {
@@ -403,6 +414,7 @@ fn default_sandbox_account() -> String {
 }
 
 /// The Windows tier a config asks for.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WindowsTier {
@@ -416,6 +428,7 @@ pub enum WindowsTier {
 }
 
 /// One named profile.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileConfig {
@@ -539,6 +552,67 @@ impl<'de> Deserialize<'de> for IpCidr {
     {
         let value = String::deserialize(deserializer)?;
         value.parse().map_err(de::Error::custom)
+    }
+}
+
+#[cfg(feature = "schema")]
+mod schema {
+    use super::{DomainRule, IpCidr, PathEntry};
+    use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+
+    impl JsonSchema for PathEntry {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "PathEntry".into()
+        }
+
+        fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+            json_schema!({
+                "description": "A path, a glob pattern, or the literal \"all\".",
+                "type": "string"
+            })
+        }
+    }
+
+    impl JsonSchema for DomainRule {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "DomainRule".into()
+        }
+
+        fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+            json_schema!({
+                "description": "A host name, wildcard, or bracketed IP with an optional port.",
+                "type": "string"
+            })
+        }
+    }
+
+    impl JsonSchema for IpCidr {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "IpCidr".into()
+        }
+
+        fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+            json_schema!({
+                "description": "An IP address range in CIDR notation.",
+                "type": "string"
+            })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use schemars::schema_for;
+
+        use crate::Config;
+
+        #[test]
+        fn the_committed_schema_matches_the_config() {
+            let generated = serde_json::to_value(schema_for!(Config)).expect("serialize");
+            let committed: serde_json::Value =
+                serde_json::from_str(include_str!("../../../schemas/mkbox.config.schema.json"))
+                    .expect("read schema");
+            assert_eq!(generated, committed);
+        }
     }
 }
 
