@@ -105,6 +105,7 @@ fn main() -> ExitCode {
 
 fn error_hint(error: &CliError) -> Option<&'static str> {
     match error {
+        CliError::Incompatible(_) => Some("run mkbox --health to see what this host supports"),
         CliError::Config { .. } => Some(
             "check the config file for a typo or an unknown key, then run mkbox --init for an example",
         ),
@@ -403,6 +404,8 @@ enum Action {
 enum CliError {
     #[error("{0}")]
     Usage(String),
+    #[error("{0}")]
+    Incompatible(String),
     #[error("could not parse {path}: {reason}")]
     Config { path: String, reason: String },
     #[error("could not read {path}: {source}")]
@@ -427,7 +430,34 @@ enum CliError {
     Exit(std::process::ExitStatus),
 }
 
+fn validate_settings(cli: &Cli) -> Result<(), CliError> {
+    if cfg!(windows) && cli.pty {
+        return Err(CliError::Incompatible(
+            "a pseudo-terminal is not available on Windows".to_owned(),
+        ));
+    }
+    if let Some(dir) = &cli.dir
+        && !dir.is_dir()
+    {
+        return Err(CliError::Incompatible(format!(
+            "the working directory {} does not exist",
+            dir.display()
+        )));
+    }
+    let config = load_config(cli)?;
+    let policy = config.policy(cli.profile.as_deref())?;
+    let selection = selection(cli, &config);
+    let platform = Platform::current();
+    let available = availability(&config);
+    let resolution = resolve(selection, platform, available, &policy)?;
+    mkbox::check_prerequisite(resolution.tier, available, &config.backend_options())?;
+    Ok(())
+}
+
 fn run(cli: &Cli) -> Result<(), CliError> {
+    if !cli.init {
+        validate_settings(cli)?;
+    }
     match selected_action(cli)? {
         Some(Action::Health) => health(cli),
         Some(Action::Setup(action)) => setup(cli, action),
@@ -1004,7 +1034,7 @@ mod tests {
     use super::{
         BackendArg, CONFIG_CANDIDATES, Cli, CliError, DEFAULT_CONFIG, SetupAction,
         USER_CONFIG_CANDIDATES, absolute_dir, config_path, degraded_note, discover_in, error_hint,
-        health_checks, report_violations, run, run_json, selection, style,
+        health_checks, report_violations, run, run_json, selection, style, validate_settings,
     };
     use clap::Parser;
     use mkbox::{BackendSelection, Config, DegradedReason, Platform, Violation, ViolationAction};
@@ -1120,6 +1150,20 @@ mod tests {
     #[test]
     fn health_prints_text_without_json() {
         assert!(run(&parse(&["mkbox", "--health"])).is_ok());
+    }
+
+    #[test]
+    fn incompatible_backend_is_rejected_without_a_command() {
+        let wrong = if cfg!(windows) { "landlock" } else { "psec" };
+        let cli = parse(&["mkbox", "--backend", wrong]);
+        let error = validate_settings(&cli).expect_err("the backend is on the wrong platform");
+        assert!(
+            matches!(
+                error,
+                CliError::Sandbox(mkbox::SandboxError::BackendRejected { .. })
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]
