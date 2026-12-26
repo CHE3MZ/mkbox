@@ -109,11 +109,35 @@ function Grant-RunnerAccess {
     }
 }
 
+# The elevated account has read parity with the real user by default. A new local
+# user cannot read the real user's profile or some system directories, so grant
+# inheritable read and execute on the common roots. Deny rules for specific paths
+# are stamped on the same account SID and take precedence over these grants.
+function Set-ReadAccess {
+    param([string]$Mode)
+    $roots = @(
+        $env:USERPROFILE,
+        (Join-Path $env:SystemDrive 'Windows'),
+        (Join-Path $env:SystemDrive 'Program Files'),
+        (Join-Path $env:SystemDrive 'Program Files (x86)'),
+        (Join-Path $env:SystemDrive 'ProgramData')
+    )
+    foreach ($root in $roots) {
+        if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
+        if ($Mode -eq 'grant') {
+            icacls $root /grant "${SandboxUser}:(OI)(CI)(RX)" 2>$null | Out-Null
+        } else {
+            icacls $root /remove:g $SandboxUser 2>$null | Out-Null
+        }
+    }
+}
+
 Assert-Administrator
 
 switch ($Action) {
     'install' {
         Install-Sandbox
+        Set-ReadAccess 'grant'
         Grant-RunnerAccess $MkboxExe
         if ($MkboxExe) {
             & $MkboxExe --fence install
@@ -126,6 +150,7 @@ switch ($Action) {
             if ($LASTEXITCODE -ne 0) { throw "mkbox: egress fence uninstall failed ($LASTEXITCODE)." }
         }
         Revoke-RunnerAccess $MkboxExe
+        Set-ReadAccess 'revoke'
         Uninstall-Sandbox
     }
 }

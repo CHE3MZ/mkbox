@@ -79,6 +79,9 @@ mod tests {
     fn the_setup_script_is_bundled() {
         assert!(super::SETUP_SCRIPT.contains("$AccountName"));
         assert!(super::SETUP_SCRIPT.contains("'mkbox-sandbox'"));
+        assert!(super::SETUP_SCRIPT.contains("Set-ReadAccess 'grant'"));
+        assert!(super::SETUP_SCRIPT.contains("Program Files"));
+        assert!(super::SETUP_SCRIPT.contains("ProgramData"));
     }
 
     #[test]
