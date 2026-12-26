@@ -104,6 +104,23 @@ pub fn apply_writes(policy: &FilesystemPolicy, sid: &Sid) -> io::Result<()> {
     apply_actions(writes, sid)
 }
 
+/// Apply only the read rules of a policy to `sid`.
+///
+/// The elevated runner stamps write rules against a capability SID and read
+/// rules against the sandbox account SID.
+///
+/// # Errors
+///
+/// Returns the operating system error when a path cannot be read or written,
+/// and the same error as [`plan`] when a glob was not resolved.
+pub fn apply_reads(policy: &FilesystemPolicy, sid: &Sid) -> io::Result<()> {
+    let reads = plan(policy)?
+        .into_iter()
+        .filter(|(_, action)| matches!(action, Action::DenyRead | Action::GrantRead))
+        .collect();
+    apply_actions(reads, sid)
+}
+
 /// Apply access changes, skipping entries whose path no longer exists.
 ///
 /// A path that is gone has nothing to grant or deny, so a stale policy entry

@@ -57,6 +57,19 @@ fn main() -> ExitCode {
         };
     }
     #[cfg(windows)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--windows-command-runner")
+    {
+        return match run_windows_command_runner(std::env::args().skip(2)) {
+            Ok(status) => exit_code(status.code()),
+            Err(error) => {
+                Notice::Error.emit(&format!("command runner failed: {error}"));
+                ExitCode::FAILURE
+            }
+        };
+    }
+    #[cfg(windows)]
     if style::stdout_level() != style::Level::None || style::stderr_level() != style::Level::None {
         let _ = anstyle_query::windows::enable_ansi_colors();
     }
@@ -234,6 +247,35 @@ fn run_landlock_apply(arguments: impl Iterator<Item = String>) -> Result<(), Str
 #[cfg(not(target_os = "linux"))]
 fn run_landlock_apply(_arguments: impl Iterator<Item = String>) -> Result<(), String> {
     Err("the landlock backend is only available on Linux".to_owned())
+}
+
+#[cfg(windows)]
+fn run_windows_command_runner(
+    arguments: impl Iterator<Item = String>,
+) -> Result<std::process::ExitStatus, String> {
+    let mut arguments = arguments;
+    let capability_text = match arguments.next() {
+        Some(arg) if arg == "--capability-sid" => arguments
+            .next()
+            .ok_or_else(|| "--capability-sid needs a SID".to_owned())?,
+        other => {
+            return Err(format!(
+                "unexpected argument: {}",
+                other.unwrap_or_default()
+            ));
+        }
+    };
+    let capability =
+        mkbox::Sid::from_string(&capability_text).map_err(|error| error.to_string())?;
+    if arguments.next().as_deref() != Some("--") {
+        return Err("the command runner needs -- before the command".to_owned());
+    }
+    let command: Vec<String> = arguments.collect();
+    let (program, args) = command
+        .split_first()
+        .ok_or_else(|| "no command given".to_owned())?;
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+    mkbox::runner::run(&capability, program, args, &cwd).map_err(|error| error.to_string())
 }
 
 fn exit_code(code: Option<i32>) -> ExitCode {

@@ -818,16 +818,17 @@ fn spawn_landlock(
     Ok(process)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn locate_relay() -> Option<std::path::PathBuf> {
     let executable = std::env::current_exe().ok()?;
     if executable.file_stem().is_some_and(|name| name == "mkbox") {
         return Some(executable);
     }
+    let name = if cfg!(windows) { "mkbox.exe" } else { "mkbox" };
     executable
         .parent()?
         .parent()?
-        .join("mkbox")
+        .join(name)
         .canonicalize()
         .ok()
 }
@@ -1008,6 +1009,7 @@ fn spawn_windows(
             command.clear_env,
             &command.cwd,
             options.windows.logon_with_profile,
+            &locate_relay().unwrap_or_else(|| std::path::PathBuf::from("mkbox")),
         )
     }
     .map_err(|error| SandboxError::Spawn(format!("could not run {}: {error}", command.program)))?;

@@ -25,7 +25,7 @@ pub use mkbox_core::{
     WindowsConfig, WindowsOptions, WindowsTier, resolve, resolve_filesystem, resolve_policy,
 };
 #[cfg(windows)]
-pub use mkbox_windows::{SetupAction, setup};
+pub use mkbox_windows::{SetupAction, Sid, runner, setup};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use run::Session;
 pub use run::{

@@ -25,6 +25,8 @@ mod protect;
 #[cfg(windows)]
 pub mod psec;
 #[cfg(windows)]
+pub mod runner;
+#[cfg(windows)]
 mod setup;
 #[cfg(windows)]
 mod spawn;
@@ -46,6 +48,8 @@ pub use probe::availability;
 #[cfg(windows)]
 pub use setup::{SetupAction, setup};
 #[cfg(windows)]
-pub use spawn::{SandboxProcess, run_as_sandbox, spawn, spawn_restricted};
+pub use spawn::{
+    SandboxProcess, environment_block, launch_parts, run_as_sandbox, spawn, spawn_restricted,
+};
 #[cfg(windows)]
 pub use token::RestrictedToken;

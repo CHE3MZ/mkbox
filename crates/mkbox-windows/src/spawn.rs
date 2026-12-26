@@ -166,17 +166,22 @@ pub fn spawn(
     clear_env: bool,
     cwd: &Path,
     with_profile: bool,
+    runner: &Path,
 ) -> io::Result<SandboxProcess> {
     let credentials = credentials::read()?;
     let sid = Sid::from_account(&credentials.user)?;
-    fs::apply(filesystem, &sid)?;
+    let capability = crate::capability::current()?;
+    fs::apply_writes(filesystem, &capability)?;
+    fs::apply_reads(filesystem, &sid)?;
     grant_working_directory(cwd, &sid);
     crate::desktop::grant_on_window_station(&sid)?;
     let mut desktop = PrivateDesktop::create()?;
     let (output, write) = create_output_pipe()?;
+    let runner_args = runner_args(&capability, program, args)?;
+    let runner_program = runner.display().to_string();
     let launched = launch(
-        program,
-        args,
+        &runner_program,
+        &runner_args,
         cwd,
         env,
         env_remove,
@@ -226,7 +231,18 @@ pub fn run_as_sandbox(
     args: &[String],
     cwd: &Path,
 ) -> io::Result<u32> {
-    let mut process = spawn(filesystem, program, args, &[], &[], false, cwd, false)?;
+    let runner = std::env::current_exe()?;
+    let mut process = spawn(
+        filesystem,
+        program,
+        args,
+        &[],
+        &[],
+        false,
+        cwd,
+        false,
+        &runner,
+    )?;
     Ok(process.wait()?.code().unwrap_or(1).cast_unsigned())
 }
 
@@ -481,7 +497,21 @@ pub(crate) fn create_job() -> io::Result<HANDLE> {
     Ok(job)
 }
 
-pub(crate) fn environment_block(
+fn runner_args(capability: &Sid, program: &str, args: &[String]) -> io::Result<Vec<String>> {
+    let mut result = vec![
+        "--windows-command-runner".to_owned(),
+        "--capability-sid".to_owned(),
+        capability.to_string()?,
+        "--".to_owned(),
+        program.to_owned(),
+    ];
+    result.extend(args.iter().cloned());
+    Ok(result)
+}
+
+/// Build a UTF-16 environment block for a Win32 child process.
+#[must_use]
+pub fn environment_block(
     overrides: &[(String, String)],
     remove: &[String],
     clear: bool,
@@ -524,7 +554,9 @@ pub(crate) fn environment_block(
     block
 }
 
-pub(crate) fn launch_parts(resolved: &ResolvedCommand) -> (Option<Vec<u16>>, Vec<u16>) {
+/// Build the application name and command line for a resolved command.
+#[must_use]
+pub fn launch_parts(resolved: &ResolvedCommand) -> (Option<Vec<u16>>, Vec<u16>) {
     match &resolved.command_line {
         Some(line) => (Some(wide_null(&resolved.program)), wide_null(line)),
         None => (
@@ -564,7 +596,7 @@ fn quote(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{environment_block, run_as_sandbox, spawn_restricted};
+    use super::{Sid, environment_block, run_as_sandbox, runner_args, spawn_restricted};
     use mkbox_core::{FilesystemPolicy, PathEntry};
 
     fn system32() -> std::path::PathBuf {
@@ -590,17 +622,45 @@ mod tests {
         let args = vec!["/C".to_owned(), "echo mkbox-capture".to_owned()];
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
         let cwd = std::path::Path::new(&root).join("System32");
-        let mut process =
-            match super::spawn(&filesystem, "cmd", &args, &[], &[], false, &cwd, false) {
-                Ok(process) => process,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-                Err(error) => panic!("the sandbox process failed to start: {error}"),
-            };
+        let mut process = match super::spawn(
+            &filesystem,
+            "cmd",
+            &args,
+            &[],
+            &[],
+            false,
+            &cwd,
+            false,
+            &std::env::current_exe().expect("current exe"),
+        ) {
+            Ok(process) => process,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("the sandbox process failed to start: {error}"),
+        };
         let mut output = process.take_output().expect("output reader");
         let mut text = String::new();
         std::io::Read::read_to_string(&mut output, &mut text).expect("read output");
         let _ = process.wait();
         assert!(text.contains("mkbox-capture"), "captured: {text:?}");
+    }
+
+    #[test]
+    fn runner_args_carry_the_capability_and_command() {
+        let capability = Sid::from_string("S-1-5-21-1-2-3-4").expect("sid");
+        let args = runner_args(&capability, "cmd", &["/C".to_owned(), "echo hi".to_owned()])
+            .expect("runner args");
+        assert_eq!(
+            args,
+            vec![
+                "--windows-command-runner",
+                "--capability-sid",
+                "S-1-5-21-1-2-3-4",
+                "--",
+                "cmd",
+                "/C",
+                "echo hi",
+            ]
+        );
     }
 
     #[test]
@@ -678,6 +738,7 @@ mod tests {
             false,
             &system32(),
             false,
+            &std::env::current_exe().expect("current exe"),
         ) {
             Ok(process) => process,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,

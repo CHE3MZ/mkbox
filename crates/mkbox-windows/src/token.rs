@@ -6,11 +6,12 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LUID, SetLastError};
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE,
-    DuplicateTokenEx, IsTokenRestricted, LUA_TOKEN, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
-    SE_PRIVILEGE_ENABLED, SID_AND_ATTRIBUTES, SecurityImpersonation, TOKEN_ADJUST_DEFAULT,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
-    TOKEN_DUPLICATE, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenPrimary, WRITE_RESTRICTED,
-    WinBuiltinAdministratorsSid, WinRestrictedCodeSid, WinWorldSid,
+    DuplicateTokenEx, GetTokenInformation, IsTokenRestricted, LUA_TOKEN, LUID_AND_ATTRIBUTES,
+    LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SID_AND_ATTRIBUTES, SecurityImpersonation,
+    TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID, TOKEN_ALL_ACCESS,
+    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    TokenLogonSid, TokenPrimary, WRITE_RESTRICTED, WinBuiltinAdministratorsSid,
+    WinRestrictedCodeSid, WinWorldSid,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -116,6 +117,122 @@ impl RestrictedToken {
                 &raw mut handle,
             );
             let error = io::Error::last_os_error();
+            CloseHandle(restricted);
+            if duplicated == 0 {
+                return Err(error);
+            }
+            Ok(Self { handle })
+        }
+    }
+
+    /// Build a restricted token for the elevated command runner.
+    ///
+    /// The runner already runs as the sandbox account. This restricts that
+    /// token with the capability SID, `Everyone`, and the logon session SID, so
+    /// writes require both the account's ACL and a grant to one of those
+    /// restricting SIDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last operating system error when a token or SID cannot be
+    /// created or the logon SID cannot be read.
+    pub fn create_elevated(capability: &Sid) -> io::Result<Self> {
+        // SAFETY: OpenProcessToken receives a valid pseudo-handle and out-pointer.
+        unsafe {
+            let mut process_token: HANDLE = ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ACCESS, &raw mut process_token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut size = 0u32;
+            // SAFETY: the token handle is valid and the size out-pointer is writable.
+            let queried = GetTokenInformation(
+                process_token,
+                TokenLogonSid,
+                ptr::null_mut(),
+                0,
+                &raw mut size,
+            );
+            if queried == 0 && io::Error::last_os_error().raw_os_error() != Some(122) {
+                let error = io::Error::last_os_error();
+                // SAFETY: the handle was returned by OpenProcessToken.
+                CloseHandle(process_token);
+                return Err(error);
+            }
+            let words = usize::try_from(size)
+                .unwrap_or(0)
+                .div_ceil(std::mem::size_of::<usize>());
+            let mut storage = vec![0usize; words];
+            let buffer =
+                std::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), size as usize);
+            // SAFETY: the buffer and size are valid for TokenLogonSid.
+            let ok = GetTokenInformation(
+                process_token,
+                TokenLogonSid,
+                buffer.as_mut_ptr().cast(),
+                size,
+                &raw mut size,
+            );
+            if ok == 0 {
+                let error = io::Error::last_os_error();
+                // SAFETY: the handle was returned by OpenProcessToken.
+                CloseHandle(process_token);
+                return Err(error);
+            }
+            // SAFETY: GetTokenInformation wrote a TOKEN_GROUPS structure into the aligned storage.
+            let groups = &*storage.as_ptr().cast::<TOKEN_GROUPS>();
+            let logon = if groups.GroupCount > 0 {
+                Some(groups.Groups[0].Sid)
+            } else {
+                None
+            };
+            let mut everyone = well_known_sid(WinWorldSid)?;
+            let mut restrict = vec![SID_AND_ATTRIBUTES {
+                Sid: capability.as_ptr(),
+                Attributes: 0,
+            }];
+            if let Some(logon) = logon {
+                restrict.push(SID_AND_ATTRIBUTES {
+                    Sid: logon,
+                    Attributes: 0,
+                });
+            }
+            restrict.push(SID_AND_ATTRIBUTES {
+                Sid: everyone.as_mut_ptr().cast(),
+                Attributes: 0,
+            });
+            let mut restricted: HANDLE = ptr::null_mut();
+            let created = CreateRestrictedToken(
+                process_token,
+                DISABLE_MAX_PRIVILEGE | LUA_TOKEN | WRITE_RESTRICTED,
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                u32::try_from(restrict.len()).unwrap_or(u32::MAX),
+                restrict.as_ptr(),
+                &raw mut restricted,
+            );
+            // SAFETY: the handle was returned by OpenProcessToken.
+            CloseHandle(process_token);
+            if created == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if let Err(error) = enable_bypass_traverse(restricted) {
+                // SAFETY: the handle was returned by CreateRestrictedToken.
+                CloseHandle(restricted);
+                return Err(error);
+            }
+            let mut handle: HANDLE = ptr::null_mut();
+            let duplicated = DuplicateTokenEx(
+                restricted,
+                TOKEN_ALL_ACCESS,
+                ptr::null(),
+                SecurityImpersonation,
+                TokenPrimary,
+                &raw mut handle,
+            );
+            let error = io::Error::last_os_error();
+            // SAFETY: the handle was returned by CreateRestrictedToken.
             CloseHandle(restricted);
             if duplicated == 0 {
                 return Err(error);
