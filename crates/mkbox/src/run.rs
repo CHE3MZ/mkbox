@@ -17,6 +17,8 @@ pub struct SandboxedProcess {
     violations: Arc<Mutex<Vec<Violation>>>,
     #[cfg(target_os = "linux")]
     bridge: Option<NetworkBridge>,
+    #[cfg(windows)]
+    _denybin: Option<mkbox_windows::DenyBin>,
 }
 
 /// The running process, in whatever form the backend produced.
@@ -886,6 +888,54 @@ fn spawn_macos(
 }
 
 #[cfg(windows)]
+type EnvOverrides = (Vec<(String, String)>, Option<mkbox_windows::DenyBin>);
+
+#[cfg(windows)]
+fn windows_env(
+    base: &[(String, String)],
+    tier: Tier,
+    proxy_port: Option<u16>,
+) -> Result<EnvOverrides> {
+    let mut env = base.to_vec();
+    if tier != Tier::WindowsRestricted {
+        if let Some(port) = proxy_port {
+            let url = format!("http://127.0.0.1:{port}");
+            for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+                env.push((key.to_owned(), url.clone()));
+            }
+        }
+        return Ok((env, None));
+    }
+    let url = proxy_port.map_or_else(
+        || "http://127.0.0.1:9".to_owned(),
+        |port| format!("http://127.0.0.1:{port}"),
+    );
+    for key in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "GIT_HTTP_PROXY",
+        "GIT_HTTPS_PROXY",
+    ] {
+        env.push((key.to_owned(), url.clone()));
+    }
+    env.push(("NO_PROXY".to_owned(), "localhost,127.0.0.1,::1".to_owned()));
+    env.push(("GIT_SSH_COMMAND".to_owned(), "cmd /c exit 1".to_owned()));
+    let denybin = mkbox_windows::DenyBin::create().map_err(|error| {
+        SandboxError::Spawn(format!("could not create the denybin stubs: {error}"))
+    })?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let joined = std::env::join_paths(
+        std::iter::once(denybin.path().to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .map_err(|error| SandboxError::Spawn(format!("could not build PATH: {error}")))?;
+    env.push(("PATH".to_owned(), joined.to_string_lossy().into_owned()));
+    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+    env.push(("PATHEXT".to_owned(), format!(".CMD;.BAT;{pathext}")));
+    Ok((env, Some(denybin)))
+}
+
+#[cfg(windows)]
 fn spawn_windows(
     resolved: &SandboxPolicy,
     command: &Command,
@@ -915,13 +965,7 @@ fn spawn_windows(
             }
         }
     }
-    let mut env = command.env.clone();
-    if let Some(port) = proxy_port {
-        let url = format!("http://127.0.0.1:{port}");
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-            env.push((key.to_owned(), url.clone()));
-        }
-    }
+    let (env, denybin) = windows_env(&command.env, resolution.tier, proxy_port)?;
     if resolution.tier == Tier::WindowsPsec {
         let proxy_url = proxy_port.map(|port| format!("http://127.0.0.1:{port}"));
         let spec = mkbox_windows::psec::build(resolved, proxy_url.as_deref());
@@ -941,6 +985,7 @@ fn spawn_windows(
             resolution,
             inner: Inner::Windows(process),
             violations,
+            _denybin: denybin,
         });
     }
     let process = if resolution.tier == Tier::WindowsRestricted {
@@ -970,6 +1015,7 @@ fn spawn_windows(
         resolution,
         inner: Inner::Windows(process),
         violations,
+        _denybin: denybin,
     })
 }
 
@@ -1008,6 +1054,8 @@ fn spawn_prepared(
         violations: Arc::new(Mutex::new(Vec::new())),
         #[cfg(target_os = "linux")]
         bridge: None,
+        #[cfg(windows)]
+        _denybin: None,
     })
 }
 
@@ -1058,6 +1106,8 @@ fn spawn_pty_process(
         violations: Arc::new(Mutex::new(Vec::new())),
         #[cfg(target_os = "linux")]
         bridge: None,
+        #[cfg(windows)]
+        _denybin: None,
     })
 }
 

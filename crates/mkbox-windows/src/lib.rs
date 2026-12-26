@@ -13,6 +13,8 @@ mod capability;
 #[cfg(windows)]
 mod credentials;
 #[cfg(windows)]
+mod denybin;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 pub mod fs;
@@ -35,6 +37,8 @@ pub mod wfp;
 pub use acl::{Sid, contains, deny, grant, remove};
 #[cfg(windows)]
 pub use credentials::SandboxCredentials;
+#[cfg(windows)]
+pub use denybin::DenyBin;
 #[cfg(windows)]
 pub use desktop::PrivateDesktop;
 #[cfg(windows)]
