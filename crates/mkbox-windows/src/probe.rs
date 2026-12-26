@@ -22,7 +22,7 @@ pub fn availability() -> Availability {
 fn elevated() -> bool {
     let account =
         credentials::read().is_ok_and(|credentials| Sid::from_account(&credentials.user).is_ok());
-    account && crate::wfp::is_installed().unwrap_or(false)
+    account && crate::wfp::installed_range().is_some()
 }
 
 #[cfg(test)]

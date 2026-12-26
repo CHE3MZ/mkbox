@@ -7,6 +7,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
 
 $SandboxUser = $AccountName
 $SandboxGroup = "$AccountName-users"
@@ -125,7 +126,12 @@ function Set-ReadAccess {
     foreach ($root in $roots) {
         if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
         if ($Mode -eq 'grant') {
-            icacls $root /grant "${SandboxUser}:(OI)(CI)(RX)" 2>$null | Out-Null
+            # Start inheritable propagation in the background so setup does not
+            # block on large profile trees.
+            Start-Job -ScriptBlock {
+                param($Path, $User)
+                icacls $Path /grant "${User}:(OI)(CI)(RX)" 2>$null | Out-Null
+            } -ArgumentList $root, $SandboxUser | Out-Null
         } else {
             icacls $root /remove:g $SandboxUser 2>$null | Out-Null
         }

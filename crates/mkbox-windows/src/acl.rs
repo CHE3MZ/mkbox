@@ -292,16 +292,6 @@ pub fn grant(path: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
     )
 }
 
-/// Grant `sid` access on `path` without passing it to children.
-///
-/// # Errors
-///
-/// Returns the operating system error when the access list cannot be read or
-/// written.
-pub fn grant_exact(path: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
-    set_entry(path, sid, GRANT_ACCESS, rights, 0)
-}
-
 /// Deny `sid` inheriting access on `path`.
 ///
 /// # Errors
@@ -460,22 +450,13 @@ fn wide_path(path: &Path) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sid, contains, grant, grant_exact, remove};
+    use super::{Sid, contains, grant, remove};
     use windows_sys::Win32::Foundation::GENERIC_ALL;
 
     #[test]
     fn the_current_user_sid_stringifies() {
         let sid = Sid::current_user().expect("current user SID");
         assert!(sid.to_string().expect("string").starts_with("S-1-5-"));
-    }
-
-    #[test]
-    fn an_exact_grant_is_recorded() {
-        let sid = random_sid();
-        let directory = tempdir();
-        grant_exact(&directory, &sid, GENERIC_ALL).expect("grant");
-        assert!(contains(&directory, &sid).expect("read"));
-        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

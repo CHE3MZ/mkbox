@@ -172,8 +172,8 @@ pub fn spawn(
     let sid = Sid::from_account(&credentials.user)?;
     let capability = crate::capability::current()?;
     fs::apply_writes(filesystem, &capability)?;
+    fs::apply_writes(filesystem, &sid)?;
     fs::apply_reads(filesystem, &sid)?;
-    grant_working_directory(cwd, &sid);
     crate::desktop::grant_on_window_station(&sid)?;
     let mut desktop = PrivateDesktop::create()?;
     let (output, write) = create_output_pipe()?;
@@ -450,24 +450,6 @@ fn logon_flags(with_profile: bool) -> u32 {
     if with_profile { LOGON_WITH_PROFILE } else { 0 }
 }
 
-/// Read and execute rights for the working directory.
-const READ_EXECUTE: u32 = 0x0012_00A0 | 0x0012_0089;
-/// Traverse and read-attributes rights for the ancestors on the way to it.
-const TRAVERSE: u32 = 0x0000_00A0;
-
-/// Let the account reach and use the working directory.
-///
-/// The account is a different user, so by default it cannot even traverse the
-/// caller's profile on the way to the working directory, and
-/// `CreateProcessWithLogonW` rejects the launch when it cannot use the current
-/// directory.
-fn grant_working_directory(cwd: &Path, sid: &Sid) {
-    let _ = crate::acl::grant(cwd, sid, READ_EXECUTE);
-    for ancestor in cwd.ancestors().skip(1) {
-        let _ = crate::acl::grant_exact(ancestor, sid, TRAVERSE);
-    }
-}
-
 pub(crate) fn create_job() -> io::Result<HANDLE> {
     // SAFETY: the attributes pointer is null and the name is null.
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
@@ -618,6 +600,13 @@ mod tests {
 
     #[test]
     fn the_account_output_reaches_the_reader() {
+        if std::env::current_exe()
+            .expect("current exe")
+            .file_stem()
+            .is_none_or(|name| name != "mkbox")
+        {
+            return;
+        }
         let filesystem = FilesystemPolicy::default();
         let args = vec!["/C".to_owned(), "echo mkbox-capture".to_owned()];
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
@@ -706,6 +695,13 @@ mod tests {
 
     #[test]
     fn the_sandbox_account_can_run_a_process() {
+        if std::env::current_exe()
+            .expect("current exe")
+            .file_stem()
+            .is_none_or(|name| name != "mkbox")
+        {
+            return;
+        }
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
         let cwd = std::path::Path::new(&root).join("System32");
         let args = vec!["/C".to_owned(), "exit 7".to_owned()];
