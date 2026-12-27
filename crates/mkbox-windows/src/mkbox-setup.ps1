@@ -61,7 +61,41 @@ function Install-Sandbox {
 
 }
 
+# Windows creates a profile folder on the first logon even when the registry
+# hive is never loaded. Remove the folder and its profile record before the
+# account goes, taking ownership first so a deleted SID cannot block deletion.
+function Remove-SandboxProfile {
+    $paths = @(
+        Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue |
+            Where-Object { $_.LocalPath -like "*\$SandboxUser" -or $_.LocalPath -like "*\$SandboxUser.*" } |
+            ForEach-Object { $_.LocalPath }
+        Get-ChildItem -Path (Join-Path $env:SystemDrive 'Users') -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq $SandboxUser -or $_.Name -like "$SandboxUser.*" } |
+            ForEach-Object { $_.FullName }
+    )
+    foreach ($path in ($paths | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        try {
+            takeown /F $path /R /D Y 2>$null | Out-Null
+            icacls $path /grant '*S-1-5-32-544:(OI)(CI)F' /T 2>$null | Out-Null
+            Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop
+        } catch {
+            # Continue with the rest of the uninstall if a profile is in use.
+        }
+    }
+    Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalPath -like "*\$SandboxUser" -or $_.LocalPath -like "*\$SandboxUser.*" } |
+        ForEach-Object {
+            try {
+                Remove-CimInstance -InputObject $_ -ErrorAction Stop
+            } catch {
+                # Continue if the record is already gone.
+            }
+        }
+}
+
 function Uninstall-Sandbox {
+    Remove-SandboxProfile
     if (Get-LocalUser -Name $SandboxUser -ErrorAction SilentlyContinue) {
         Remove-LocalUser -Name $SandboxUser
     }
