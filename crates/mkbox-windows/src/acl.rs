@@ -3,14 +3,15 @@
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSidToSidW, DENY_ACCESS, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-    GetNamedSecurityInfoW, REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW,
-    TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    GetNamedSecurityInfoW, GetSecurityInfo, REVOKE_ACCESS, SE_FILE_OBJECT, SetEntriesInAclW,
+    SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, CONTAINER_INHERIT_ACE, CopySid, DACL_SECURITY_INFORMATION, EqualSid,
@@ -351,13 +352,24 @@ pub fn contains(path: &Path, sid: &Sid) -> io::Result<bool> {
 }
 
 fn set_entry(path: &Path, sid: &Sid, mode: i32, rights: u32, inheritance: u32) -> io::Result<()> {
-    let wide = wide_path(path);
+    let handle = match crate::no_reparse::open_directory_no_reparse(path, true) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
+            crate::no_reparse::open_file_no_reparse(path)?
+        }
+        Err(error) => {
+            return Err(io::Error::new(
+                error.kind(),
+                format!("{}: {error}", path.display()),
+            ));
+        }
+    };
     let mut dacl: *mut ACL = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    // SAFETY: the path is null-terminated and the out-pointers are valid.
+    // SAFETY: the pinned handle and out-pointers are valid.
     let status = unsafe {
-        GetNamedSecurityInfoW(
-            wide.as_ptr(),
+        GetSecurityInfo(
+            handle.as_raw_handle() as HANDLE,
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION,
             ptr::null_mut(),
@@ -386,16 +398,16 @@ fn set_entry(path: &Path, sid: &Sid, mode: i32, rights: u32, inheritance: u32) -
     let mut updated: *mut ACL = ptr::null_mut();
     // SAFETY: the explicit access array is valid; the returned ACL is freed by the caller.
     let status = unsafe { SetEntriesInAclW(1, &raw const entry, dacl, &raw mut updated) };
-    // SAFETY: the path is null-terminated and the ACL is valid.
+    // SAFETY: the descriptor came from a Win32 LocalAlloc family function.
     unsafe { LocalFree(descriptor as HLOCAL) };
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));
     }
 
-    // SAFETY: the path is null-terminated and the ACL is valid.
+    // SAFETY: the pinned handle and ACL are valid.
     let status = unsafe {
-        SetNamedSecurityInfoW(
-            wide.as_ptr().cast_mut(),
+        SetSecurityInfo(
+            handle.as_raw_handle() as HANDLE,
             SE_FILE_OBJECT,
             DACL_SECURITY_INFORMATION,
             ptr::null_mut(),
@@ -404,7 +416,7 @@ fn set_entry(path: &Path, sid: &Sid, mode: i32, rights: u32, inheritance: u32) -
             ptr::null_mut(),
         )
     };
-    // SAFETY: the pointer came from a Win32 LocalAlloc family function.
+    // SAFETY: the ACL came from a Win32 LocalAlloc family function.
     unsafe { LocalFree(updated as HLOCAL) };
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status.cast_signed()));

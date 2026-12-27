@@ -19,6 +19,8 @@ mod desktop;
 #[cfg(windows)]
 pub mod fs;
 #[cfg(windows)]
+mod no_reparse;
+#[cfg(windows)]
 mod probe;
 #[cfg(windows)]
 mod protect;
