@@ -8,6 +8,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
+$MkboxExe = $MkboxExe.Trim('"')
 
 $SandboxUser = $AccountName
 $SandboxGroup = "$AccountName-users"
@@ -61,14 +62,6 @@ function Install-Sandbox {
 }
 
 function Uninstall-Sandbox {
-    # Remove any profile an older install left behind, before the account goes.
-    Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue |
-        Where-Object { $_.LocalPath -like "*\$SandboxUser" -or $_.LocalPath -like "*\$SandboxUser.*" } |
-        ForEach-Object { Remove-CimInstance -Force -ErrorAction SilentlyContinue }
-    Get-ChildItem -Path (Join-Path $env:SystemDrive 'Users') -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -eq $SandboxUser -or $_.Name -like "$SandboxUser.*" } |
-        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
-
     if (Get-LocalUser -Name $SandboxUser -ErrorAction SilentlyContinue) {
         Remove-LocalUser -Name $SandboxUser
     }
@@ -123,17 +116,28 @@ function Set-ReadAccess {
         (Join-Path $env:SystemDrive 'Program Files (x86)'),
         (Join-Path $env:SystemDrive 'ProgramData')
     )
+    # Protected profile subdirectories do not inherit from the profile root, so
+    # give them a direct traverse grant as well.
+    $traverse = @(
+        (Join-Path $env:USERPROFILE 'AppData'),
+        (Join-Path $env:LOCALAPPDATA 'Temp')
+    )
     foreach ($root in $roots) {
         if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
         if ($Mode -eq 'grant') {
-            # Start inheritable propagation in the background so setup does not
-            # block on large profile trees.
-            Start-Job -ScriptBlock {
-                param($Path, $User)
-                icacls $Path /grant "${User}:(OI)(CI)(RX)" 2>$null | Out-Null
-            } -ArgumentList $root, $SandboxUser | Out-Null
+            Start-Process -FilePath icacls -WindowStyle Hidden -ArgumentList "`"$root`"",'/grant',"`"${SandboxUser}:(OI)(CI)(RX)`"" | Out-Null
         } else {
-            icacls $root /remove:g $SandboxUser 2>$null | Out-Null
+            try {
+                icacls $root /remove:g $SandboxUser 2>$null | Out-Null
+            } catch {
+                # Continue removing other roots if one system directory refuses.
+            }
+        }
+    }
+    foreach ($path in $traverse) {
+        if (-not $path -or -not (Test-Path -LiteralPath $path)) { continue }
+        if ($Mode -eq 'grant') {
+            Start-Process -FilePath icacls -WindowStyle Hidden -ArgumentList "`"$path`"",'/grant',"`"${SandboxUser}:(X)`"" | Out-Null
         }
     }
 }
@@ -143,8 +147,8 @@ Assert-Administrator
 switch ($Action) {
     'install' {
         Install-Sandbox
-        Set-ReadAccess 'grant'
         Grant-RunnerAccess $MkboxExe
+        Set-ReadAccess 'grant'
         if ($MkboxExe) {
             & $MkboxExe --fence install
             if ($LASTEXITCODE -ne 0) { throw "mkbox: egress fence install failed ($LASTEXITCODE)." }

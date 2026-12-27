@@ -63,7 +63,7 @@ fn setup_command(action: SetupAction, account: &str, script: &Path, exe: &Path) 
     };
     let account = account.replace('\'', "''");
     format!(
-        "Start-Process -FilePath powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}','{action_name}','-MkboxExe','{}','-AccountName','{account}'",
+        "Start-Process -FilePath powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"{}\"','{action_name}','-MkboxExe','\"{}\"','-AccountName','{account}'",
         script.display(),
         exe.display()
     )
