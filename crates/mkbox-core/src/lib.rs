@@ -7,6 +7,7 @@
 //! of the workspace can depend on it freely.
 
 pub mod backend;
+pub mod cancel;
 pub mod command;
 pub mod config;
 pub mod error;
@@ -20,6 +21,7 @@ pub use backend::{
     Platform, PolicyRequirements, Prerequisite, Resolution, SandboxCapabilities,
     Selection as BackendSelection, Tier, WindowsOptions, resolve,
 };
+pub use cancel::CancellationToken;
 pub use command::{Command, PreparedCommand};
 pub use config::{
     BackendName, CONFIG_VERSION, Config, EnvironmentConfig, FilesystemConfig, LinuxConfig,

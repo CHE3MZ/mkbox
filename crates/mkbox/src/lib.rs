@@ -16,13 +16,14 @@ pub use mkbox_linux::landlock;
 pub mod run;
 
 pub use mkbox_core::{
-    Availability, BackendName, BackendOptions, BackendSelection, CONFIG_VERSION, Command, Config,
-    DegradedReason, DomainRule, EnvironmentConfig, FilesystemConfig, FilesystemPolicy, IpCidr,
-    LinuxConfig, LinuxOptions, MacosConfig, MacosOptions, NetworkConfig, NetworkEnforcement,
-    NetworkPolicy, PathEntry, Platform, PolicyRequirements, PreparedCommand, Prerequisite,
-    ProcessConfig, ProfileConfig, Resolution, ResolveContext, Result, SandboxCapabilities,
-    SandboxError, SandboxPolicy, Tier, VERSION, Violation, ViolationAction, ViolationsConfig,
-    WindowsConfig, WindowsOptions, WindowsTier, resolve, resolve_filesystem, resolve_policy,
+    Availability, BackendName, BackendOptions, BackendSelection, CONFIG_VERSION, CancellationToken,
+    Command, Config, DegradedReason, DomainRule, EnvironmentConfig, FilesystemConfig,
+    FilesystemPolicy, IpCidr, LinuxConfig, LinuxOptions, MacosConfig, MacosOptions, NetworkConfig,
+    NetworkEnforcement, NetworkPolicy, PathEntry, Platform, PolicyRequirements, PreparedCommand,
+    Prerequisite, ProcessConfig, ProfileConfig, Resolution, ResolveContext, Result,
+    SandboxCapabilities, SandboxError, SandboxPolicy, Tier, VERSION, Violation, ViolationAction,
+    ViolationsConfig, WindowsConfig, WindowsOptions, WindowsTier, resolve, resolve_filesystem,
+    resolve_policy,
 };
 #[cfg(windows)]
 pub use mkbox_windows::{SetupAction, Sid, runner, setup};

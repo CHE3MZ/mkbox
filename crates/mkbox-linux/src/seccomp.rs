@@ -50,16 +50,21 @@ pub fn apply_seccomp(allow_nested_namespaces: bool, proxy_routed: bool) -> Resul
 
     if proxy_routed {
         let condition = |family: i64| -> Result<SeccompCondition, String> {
-            SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Ne, family as u64)
-                .map_err(|error| error.to_string())
+            SeccompCondition::new(
+                0,
+                SeccompCmpArgLen::Dword,
+                SeccompCmpOp::Ne,
+                family.cast_unsigned(),
+            )
+            .map_err(|error| error.to_string())
         };
         let socket_rule = SeccompRule::new(vec![
-            condition(libc::AF_UNIX as i64)?,
-            condition(libc::AF_INET as i64)?,
-            condition(libc::AF_INET6 as i64)?,
+            condition(i64::from(libc::AF_UNIX))?,
+            condition(i64::from(libc::AF_INET))?,
+            condition(i64::from(libc::AF_INET6))?,
         ])
         .map_err(|error| error.to_string())?;
-        let socketpair_rule = SeccompRule::new(vec![condition(libc::AF_UNIX as i64)?])
+        let socketpair_rule = SeccompRule::new(vec![condition(i64::from(libc::AF_UNIX))?])
             .map_err(|error| error.to_string())?;
         filter.insert(libc::SYS_socket, vec![socket_rule]);
         filter.insert(libc::SYS_socketpair, vec![socketpair_rule]);

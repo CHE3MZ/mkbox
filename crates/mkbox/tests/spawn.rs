@@ -115,6 +115,43 @@ fn a_session_run_returns_the_command_output() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_cancelled_token_kills_the_sandbox() {
+    use std::time::{Duration, Instant};
+
+    let token = mkbox::CancellationToken::new();
+    let mut options = BackendOptions::default();
+    options.windows.cancel = Some(token.clone());
+    let command = Command {
+        program: "sleep".to_owned(),
+        args: vec!["30".to_owned()],
+        cwd: std::env::current_dir().expect("current dir"),
+        id: None,
+        env: Vec::new(),
+        env_remove: Vec::new(),
+        clear_env: false,
+    };
+    let mut process = mkbox::spawn(
+        &SandboxPolicy::default(),
+        &command,
+        BackendSelection::Auto,
+        Platform::current(),
+        mkbox::availability(),
+        &options,
+    )
+    .expect("spawn sleep");
+    let stopper = token.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        stopper.cancel();
+    });
+    let start = Instant::now();
+    let status = process.wait().expect("wait");
+    assert!(!status.success());
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_returns_output_with_bubblewrap() {
