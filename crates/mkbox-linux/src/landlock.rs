@@ -77,7 +77,7 @@ pub fn apply(
     }
 
     ruleset.restrict_self().map_err(|error| error.to_string())?;
-    crate::apply_seccomp(allow_nested_namespaces)
+    crate::apply_seccomp(allow_nested_namespaces, proxy_port.is_some())
 }
 
 /// Build a prepared command that runs `program` under Landlock.

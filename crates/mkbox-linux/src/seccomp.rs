@@ -2,19 +2,24 @@
 
 use std::collections::BTreeMap;
 
-use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
+use seccompiler::{
+    BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+    SeccompRule,
+};
 
 /// Block kernel surfaces that could bypass the sandbox.
 ///
 /// The filter allows everything except a fixed list of dangerous syscalls.
 /// When nested namespaces are not allowed, `unshare` and `setns` are blocked
-/// too.
+/// too. When traffic is routed through the local proxy, socket creation is
+/// limited to IP and Unix families so raw and netlink sockets cannot be used
+/// inside the private network namespace.
 ///
 /// # Errors
 ///
 /// Returns the reason when the architecture is unsupported or the filter
 /// cannot be compiled or installed.
-pub fn apply_seccomp(allow_nested_namespaces: bool) -> Result<(), String> {
+pub fn apply_seccomp(allow_nested_namespaces: bool, proxy_routed: bool) -> Result<(), String> {
     let mut syscalls = vec![
         libc::SYS_io_uring_setup,
         libc::SYS_io_uring_enter,
@@ -38,9 +43,26 @@ pub fn apply_seccomp(allow_nested_namespaces: bool) -> Result<(), String> {
         syscalls.push(libc::SYS_setns);
         syscalls.push(libc::SYS_unshare);
     }
-    let mut filter: BTreeMap<i64, Vec<seccompiler::SeccompRule>> = BTreeMap::new();
+    let mut filter: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     for syscall in syscalls {
         filter.insert(syscall, Vec::new());
+    }
+
+    if proxy_routed {
+        let condition = |family: i64| -> Result<SeccompCondition, String> {
+            SeccompCondition::new(0, SeccompCmpArgLen::Dword, SeccompCmpOp::Ne, family as u64)
+                .map_err(|error| error.to_string())
+        };
+        let socket_rule = SeccompRule::new(vec![
+            condition(libc::AF_UNIX as i64)?,
+            condition(libc::AF_INET as i64)?,
+            condition(libc::AF_INET6 as i64)?,
+        ])
+        .map_err(|error| error.to_string())?;
+        let socketpair_rule = SeccompRule::new(vec![condition(libc::AF_UNIX as i64)?])
+            .map_err(|error| error.to_string())?;
+        filter.insert(libc::SYS_socket, vec![socket_rule]);
+        filter.insert(libc::SYS_socketpair, vec![socketpair_rule]);
     }
 
     let arch: seccompiler::TargetArch = std::env::consts::ARCH

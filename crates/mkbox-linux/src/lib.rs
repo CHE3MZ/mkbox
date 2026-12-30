@@ -250,6 +250,9 @@ fn push_command(
         if options.allow_nested_user_namespaces {
             args.push("--allow-nested-namespaces".to_owned());
         }
+        if options.proxy.is_some() {
+            args.push("--proxy-routed".to_owned());
+        }
         for entry in &filesystem.allow_write {
             match entry {
                 PathEntry::All => push2(args, "--allow-write", "/"),

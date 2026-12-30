@@ -16,7 +16,7 @@ mod linux {
         if options.landlock {
             apply_landlock(&options.allow_write)?;
         }
-        mkbox_linux::apply_seccomp(options.allow_nested_namespaces)?;
+        mkbox_linux::apply_seccomp(options.allow_nested_namespaces, options.proxy_routed)?;
         exec(&options.command)
     }
 
@@ -25,6 +25,7 @@ mod linux {
         command: Vec<String>,
         landlock: bool,
         allow_nested_namespaces: bool,
+        proxy_routed: bool,
     }
 
     fn parse(arguments: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -33,6 +34,7 @@ mod linux {
             command: Vec::new(),
             landlock: true,
             allow_nested_namespaces: false,
+            proxy_routed: false,
         };
         let mut arguments = arguments;
         while let Some(argument) = arguments.next() {
@@ -45,6 +47,7 @@ mod linux {
                 }
                 "--no-landlock" => options.landlock = false,
                 "--allow-nested-namespaces" => options.allow_nested_namespaces = true,
+                "--proxy-routed" => options.proxy_routed = true,
                 "--" => {
                     options.command.extend(arguments);
                     break;
