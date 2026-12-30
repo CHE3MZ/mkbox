@@ -34,7 +34,13 @@ use crate::{Sid, protect, token::RestrictedToken};
 ///
 /// Returns the last operating system error when the token or child process
 /// cannot be created, or when the child's exit code cannot be read.
-pub fn run(capability: &Sid, program: &str, args: &[String], cwd: &Path) -> io::Result<ExitStatus> {
+pub fn run(
+    capability: &Sid,
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    chunked_env: bool,
+) -> io::Result<ExitStatus> {
     protect::deny_current_user()?;
     protect::deny_for_sandbox(capability)?;
     let token = RestrictedToken::create_elevated(capability)?;
@@ -45,7 +51,12 @@ pub fn run(capability: &Sid, program: &str, args: &[String], cwd: &Path) -> io::
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    let environment = crate::environment_block(&[], &[], false);
+    let environment = if chunked_env {
+        let decoded = crate::launch_environment::decode_current();
+        crate::environment_block(&decoded, &[], false)
+    } else {
+        crate::environment_block(&[], &[], false)
+    };
 
     // SAFETY: the standard handle constants are valid.
     let stdin = unsafe { GetStdHandle(STD_INPUT_HANDLE) };

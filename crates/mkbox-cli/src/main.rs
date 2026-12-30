@@ -267,15 +267,26 @@ fn run_windows_command_runner(
     };
     let capability =
         mkbox::Sid::from_string(&capability_text).map_err(|error| error.to_string())?;
-    if arguments.next().as_deref() != Some("--") {
-        return Err("the command runner needs -- before the command".to_owned());
+    let mut chunked_env = false;
+    loop {
+        match arguments.next().as_deref() {
+            Some("--chunked-env") => chunked_env = true,
+            Some("--") => break,
+            other => {
+                return Err(format!(
+                    "unexpected argument: {}",
+                    other.unwrap_or_default()
+                ));
+            }
+        }
     }
     let command: Vec<String> = arguments.collect();
     let (program, args) = command
         .split_first()
         .ok_or_else(|| "no command given".to_owned())?;
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-    mkbox::runner::run(&capability, program, args, &cwd).map_err(|error| error.to_string())
+    mkbox::runner::run(&capability, program, args, &cwd, chunked_env)
+        .map_err(|error| error.to_string())
 }
 
 fn exit_code(code: Option<i32>) -> ExitCode {

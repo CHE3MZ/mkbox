@@ -65,7 +65,29 @@ impl SandboxProcess {
     }
 }
 
+/// A sendable handle that terminates a sandbox job object.
+#[derive(Debug)]
+pub struct JobGuard(HANDLE);
+
+// SAFETY: the job handle remains owned by the SandboxProcess for its lifetime,
+// and TerminateJobObject is safe to call from another thread.
+unsafe impl Send for JobGuard {}
+
+impl JobGuard {
+    /// Terminate the job and every process in it.
+    pub fn terminate(&self) {
+        // SAFETY: the job handle is valid.
+        let _ = unsafe { TerminateJobObject(self.0, 1) };
+    }
+}
+
 impl SandboxProcess {
+    /// A sendable guard for cancelling the process tree from another thread.
+    #[must_use]
+    pub fn cancellation_guard(&self) -> JobGuard {
+        JobGuard(self.job)
+    }
+
     /// The process id.
     #[must_use]
     pub fn id(&self) -> u32 {
@@ -167,6 +189,7 @@ pub fn spawn(
     cwd: &Path,
     with_profile: bool,
     runner: &Path,
+    chunked_env: bool,
 ) -> io::Result<SandboxProcess> {
     let credentials = credentials::read()?;
     let sid = Sid::from_account(&credentials.user)?;
@@ -177,13 +200,18 @@ pub fn spawn(
     crate::desktop::grant_on_window_station(&sid)?;
     let mut desktop = PrivateDesktop::create()?;
     let (output, write) = create_output_pipe()?;
-    let runner_args = runner_args(&capability, program, args)?;
+    let runner_args = runner_args(&capability, program, args, chunked_env)?;
     let runner_program = runner.display().to_string();
+    let encoded = if chunked_env {
+        crate::launch_environment::encode(env)
+    } else {
+        env.to_vec()
+    };
     let launched = launch(
         &runner_program,
         &runner_args,
         cwd,
-        env,
+        &encoded,
         env_remove,
         clear_env,
         write,
@@ -242,6 +270,7 @@ pub fn run_as_sandbox(
         cwd,
         false,
         &runner,
+        false,
     )?;
     Ok(process.wait()?.code().unwrap_or(1).cast_unsigned())
 }
@@ -260,6 +289,7 @@ pub fn run_as_sandbox(
 ///
 /// Returns the last operating system error when the capability, the token, the
 /// lockdown, the desktop, the job, or the process cannot be created.
+#[expect(clippy::too_many_arguments)]
 pub fn spawn_restricted(
     filesystem: &FilesystemPolicy,
     program: &str,
@@ -268,6 +298,7 @@ pub fn spawn_restricted(
     env_remove: &[String],
     clear_env: bool,
     cwd: &Path,
+    chunked_env: bool,
 ) -> io::Result<SandboxProcess> {
     let capability = crate::capability::current()?;
     fs::apply_writes(filesystem, &capability)?;
@@ -275,12 +306,17 @@ pub fn spawn_restricted(
     crate::protect::deny_for_sandbox(&capability)?;
     let mut desktop = PrivateDesktop::create()?;
     let (output, write) = create_output_pipe()?;
+    let encoded = if chunked_env {
+        crate::launch_environment::encode(env)
+    } else {
+        env.to_vec()
+    };
     let launched = launch_restricted(
         &token,
         program,
         args,
         cwd,
-        env,
+        &encoded,
         env_remove,
         clear_env,
         write,
@@ -479,14 +515,22 @@ pub(crate) fn create_job() -> io::Result<HANDLE> {
     Ok(job)
 }
 
-fn runner_args(capability: &Sid, program: &str, args: &[String]) -> io::Result<Vec<String>> {
+fn runner_args(
+    capability: &Sid,
+    program: &str,
+    args: &[String],
+    chunked_env: bool,
+) -> io::Result<Vec<String>> {
     let mut result = vec![
         "--windows-command-runner".to_owned(),
         "--capability-sid".to_owned(),
         capability.to_string()?,
-        "--".to_owned(),
-        program.to_owned(),
     ];
+    if chunked_env {
+        result.push("--chunked-env".to_owned());
+    }
+    result.push("--".to_owned());
+    result.push(program.to_owned());
     result.extend(args.iter().cloned());
     Ok(result)
 }
@@ -621,6 +665,7 @@ mod tests {
             &cwd,
             false,
             &std::env::current_exe().expect("current exe"),
+            false,
         ) {
             Ok(process) => process,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -636,8 +681,13 @@ mod tests {
     #[test]
     fn runner_args_carry_the_capability_and_command() {
         let capability = Sid::from_string("S-1-5-21-1-2-3-4").expect("sid");
-        let args = runner_args(&capability, "cmd", &["/C".to_owned(), "echo hi".to_owned()])
-            .expect("runner args");
+        let args = runner_args(
+            &capability,
+            "cmd",
+            &["/C".to_owned(), "echo hi".to_owned()],
+            false,
+        )
+        .expect("runner args");
         assert_eq!(
             args,
             vec![
@@ -735,6 +785,7 @@ mod tests {
             &system32(),
             false,
             &std::env::current_exe().expect("current exe"),
+            false,
         ) {
             Ok(process) => process,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -768,6 +819,7 @@ mod tests {
             &[],
             false,
             &system32(),
+            false,
         )
         .expect("the account free sandbox should start");
         let mut output = process.take_output().expect("output reader");
@@ -879,7 +931,7 @@ mod tests {
 
     fn run_write(filesystem: &FilesystemPolicy, cwd: &std::path::Path, name: &str) {
         let args = vec!["/C".to_owned(), format!("echo data>{name}")];
-        let mut process = spawn_restricted(filesystem, "cmd", &args, &[], &[], false, cwd)
+        let mut process = spawn_restricted(filesystem, "cmd", &args, &[], &[], false, cwd, false)
             .expect("the write sandbox should start");
         if let Some(mut output) = process.take_output() {
             let mut text = String::new();
