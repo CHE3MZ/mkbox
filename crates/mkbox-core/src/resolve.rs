@@ -50,11 +50,122 @@ pub fn resolve_filesystem(
     context: &ResolveContext,
 ) -> Result<FilesystemPolicy> {
     Ok(FilesystemPolicy {
-        deny_read: resolve_entries(&policy.deny_read, context)?,
+        deny_read: resolve_deny_read(&policy.deny_read, context)?,
         allow_read: resolve_entries(&policy.allow_read, context)?,
         allow_write: resolve_entries(&policy.allow_write, context)?,
         deny_write: resolve_entries(&policy.deny_write, context)?,
     })
+}
+
+/// Maximum directory depth a deny-read glob may walk from its literal root.
+const MAX_GLOB_DEPTH: usize = 64;
+
+fn resolve_deny_read(entries: &[PathEntry], context: &ResolveContext) -> Result<Vec<PathEntry>> {
+    let mut resolved = Vec::new();
+    for entry in entries {
+        match entry {
+            PathEntry::Glob(pattern) if has_wildcard(pattern) => {
+                let path = absolutize(expand_home(Path::new(pattern), context)?, context);
+                resolved.extend(expand_deny_glob(&path.to_string_lossy(), MAX_GLOB_DEPTH)?);
+            }
+            other => resolved.extend(resolve_entry(other, context)?),
+        }
+    }
+    Ok(resolved)
+}
+
+fn expand_deny_glob(pattern: &str, max_depth: usize) -> Result<Vec<PathEntry>> {
+    let compiled = glob::Pattern::new(pattern)
+        .map_err(|error| SandboxError::InvalidPolicy(format!("invalid glob {pattern}: {error}")))?;
+    let options = glob::MatchOptions {
+        case_sensitive: cfg!(unix),
+        require_literal_separator: true,
+        require_literal_leading_dot: false,
+    };
+    let components: Vec<&str> = pattern
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    let root_parts: Vec<&str> = components
+        .iter()
+        .copied()
+        .take_while(|part| !has_wildcard(part))
+        .collect();
+    if root_parts.is_empty() {
+        return Err(SandboxError::InvalidPolicy(
+            "deny-read globs need a literal root".to_owned(),
+        ));
+    }
+    let literal_prefix = components
+        .iter()
+        .copied()
+        .take_while(|part| !has_wildcard(part))
+        .collect::<Vec<_>>()
+        .join(std::path::MAIN_SEPARATOR_STR);
+    let mut root = PathBuf::from(literal_prefix);
+    if pattern.starts_with(std::path::MAIN_SEPARATOR) && !root.is_absolute() {
+        root = PathBuf::from(std::path::MAIN_SEPARATOR.to_string()).join(root);
+    }
+    let mut matches = Vec::new();
+    walk_deny_glob(
+        &root,
+        &compiled,
+        options,
+        root_parts.len(),
+        max_depth,
+        &mut matches,
+    )?;
+    Ok(matches)
+}
+
+fn walk_deny_glob(
+    path: &Path,
+    pattern: &glob::Pattern,
+    options: glob::MatchOptions,
+    root_depth: usize,
+    max_depth: usize,
+    matches: &mut Vec<PathEntry>,
+) -> Result<()> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(SandboxError::Path {
+                path: path.to_path_buf(),
+                reason: error.to_string(),
+            });
+        }
+    };
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    if pattern.matches_path_with(path, options) {
+        matches.push(PathEntry::Literal(path.to_path_buf()));
+    }
+    if !metadata.is_dir() {
+        return Ok(());
+    }
+    let depth = path.components().count();
+    if depth.saturating_sub(root_depth) >= max_depth {
+        return Ok(());
+    }
+    let entries = std::fs::read_dir(path).map_err(|error| SandboxError::Path {
+        path: path.to_path_buf(),
+        reason: error.to_string(),
+    })?;
+    let mut children = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| SandboxError::Path {
+            path: path.to_path_buf(),
+            reason: error.to_string(),
+        })?;
+        children.push(entry.path());
+    }
+    children.sort();
+    for child in children {
+        walk_deny_glob(&child, pattern, options, root_depth, max_depth, matches)?;
+    }
+    Ok(())
 }
 
 fn resolve_entries(entries: &[PathEntry], context: &ResolveContext) -> Result<Vec<PathEntry>> {
@@ -257,6 +368,36 @@ mod tests {
         };
         let resolved = resolve_filesystem(&policy, &context).expect("resolve should succeed");
         assert_eq!(resolved.deny_read.len(), 1);
+    }
+
+    #[test]
+    fn a_deny_glob_skips_symlinks_and_respects_depth() {
+        let root = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(root.path().join("nested")).expect("nested dir");
+        std::fs::write(root.path().join("nested").join(".env"), "").expect("file");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.path().join("nested"), root.path().join("link"))
+            .expect("symlink");
+        #[cfg(windows)]
+        let _ =
+            std::os::windows::fs::symlink_dir(root.path().join("nested"), root.path().join("link"));
+
+        let context = ResolveContext {
+            workdir: root.path().to_path_buf(),
+            home: None,
+        };
+        let pattern = format!(
+            "{}/**/.env",
+            root.path().to_string_lossy().replace('\\', "/")
+        );
+        let policy = FilesystemPolicy {
+            deny_read: vec![PathEntry::glob(&pattern)],
+            ..FilesystemPolicy::default()
+        };
+        let resolved = resolve_filesystem(&policy, &context).expect("resolve");
+        assert_eq!(resolved.deny_read.len(), 1);
+        let text = format!("{:?}", resolved.deny_read);
+        assert!(!text.contains("link"), "{text}");
     }
 
     #[test]
