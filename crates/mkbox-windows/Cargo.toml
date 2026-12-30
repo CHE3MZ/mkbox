@@ -11,7 +11,7 @@ description = "Windows backend for mkbox: restricted token, elevated account, an
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
-base64 = "0.22"
+base64 = "0.23"
 flatbuffers = "25"
 mkbox-core.workspace = true
 serde.workspace = true
