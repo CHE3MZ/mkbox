@@ -31,6 +31,8 @@ pub mod runner;
 #[cfg(windows)]
 mod setup;
 #[cfg(windows)]
+pub mod setup_error;
+#[cfg(windows)]
 mod spawn;
 #[cfg(windows)]
 mod token;

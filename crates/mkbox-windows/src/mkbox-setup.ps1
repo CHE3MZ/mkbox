@@ -176,25 +176,50 @@ function Set-ReadAccess {
     }
 }
 
-Assert-Administrator
+$SetupVersion = 1
+$ReportPath = Join-Path (Join-Path $env:LOCALAPPDATA 'mkbox') 'setup-error.json'
 
-switch ($Action) {
-    'install' {
-        Install-Sandbox
-        Grant-RunnerAccess $MkboxExe
-        Set-ReadAccess 'grant'
-        if ($MkboxExe) {
-            & $MkboxExe --fence install
-            if ($LASTEXITCODE -ne 0) { throw "mkbox: egress fence install failed ($LASTEXITCODE)." }
+function Write-SetupError {
+    param([string]$Code, [string]$Message)
+    New-Item -Path (Split-Path $ReportPath -Parent) -Force | Out-Null
+    @{ code = $Code; message = $Message } | ConvertTo-Json -Compress | Set-Content -Path $ReportPath -Encoding UTF8
+}
+
+try {
+    Assert-Administrator
+
+    switch ($Action) {
+        'install' {
+            Install-Sandbox
+            Grant-RunnerAccess $MkboxExe
+            Set-ReadAccess 'grant'
+            if ($MkboxExe) {
+                & $MkboxExe --fence install
+                if ($LASTEXITCODE -ne 0) {
+                    Write-SetupError 'fence_install_failed' "fence exited with $LASTEXITCODE"
+                    throw "mkbox: egress fence install failed ($LASTEXITCODE)."
+                }
+            }
+            New-ItemProperty -Path $StateKey -Name 'SetupVersion' -Value $SetupVersion -PropertyType DWord -Force | Out-Null
+        }
+        'uninstall' {
+            if ($MkboxExe) {
+                & $MkboxExe --fence uninstall
+                if ($LASTEXITCODE -ne 0) {
+                    Write-SetupError 'fence_uninstall_failed' "fence exited with $LASTEXITCODE"
+                    throw "mkbox: egress fence uninstall failed ($LASTEXITCODE)."
+                }
+            }
+            Revoke-RunnerAccess $MkboxExe
+            Set-ReadAccess 'revoke'
+            Uninstall-Sandbox
+            Remove-ItemProperty -Path $StateKey -Name 'SetupVersion' -ErrorAction SilentlyContinue
         }
     }
-    'uninstall' {
-        if ($MkboxExe) {
-            & $MkboxExe --fence uninstall
-            if ($LASTEXITCODE -ne 0) { throw "mkbox: egress fence uninstall failed ($LASTEXITCODE)." }
-        }
-        Revoke-RunnerAccess $MkboxExe
-        Set-ReadAccess 'revoke'
-        Uninstall-Sandbox
+} catch {
+    if (-not (Test-Path -LiteralPath $ReportPath)) {
+        $code = if ($_.Exception.Message -match 'Administrator|elevated') { 'elevation_required' } else { 'setup_failed' }
+        Write-SetupError $code $_.Exception.Message
     }
+    throw
 }

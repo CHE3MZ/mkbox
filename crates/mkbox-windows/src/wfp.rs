@@ -29,8 +29,9 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::{GetSecurityDescriptorLength, PSECURITY_DESCRIPTOR};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD,
+    RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW,
+    RegSetValueExW,
 };
 use windows_sys::core::GUID;
 
@@ -162,6 +163,28 @@ pub fn installed_range() -> Option<(u16, u16)> {
 
 const RANGE_SUBKEY: &str = "SOFTWARE\\mkbox";
 const RANGE_VALUE: &str = "ProxyPortRange";
+const VERSION_VALUE: &str = "SetupVersion";
+
+/// Whether the recorded setup version matches this build.
+#[must_use]
+pub fn setup_version_matches() -> bool {
+    let name = wide(VERSION_VALUE);
+    let mut value = 0u32;
+    let mut size = u32::try_from(std::mem::size_of::<u32>()).unwrap_or(u32::MAX);
+    // SAFETY: the registry path, value name, and size pointer are valid.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            wide(RANGE_SUBKEY).as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            std::ptr::from_mut(&mut value).cast(),
+            &raw mut size,
+        )
+    };
+    status == ERROR_SUCCESS && value == crate::setup_error::SETUP_VERSION
+}
 
 fn record_range(range: (u16, u16)) -> io::Result<()> {
     let subkey = wide(RANGE_SUBKEY);

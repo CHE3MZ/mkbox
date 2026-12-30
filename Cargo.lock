@@ -520,6 +520,8 @@ dependencies = [
  "base64",
  "flatbuffers",
  "mkbox-core",
+ "serde",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 

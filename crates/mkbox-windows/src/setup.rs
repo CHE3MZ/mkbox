@@ -33,7 +33,10 @@ pub fn setup(action: SetupAction, account: &str) -> io::Result<()> {
         .join("mkbox");
     std::fs::create_dir_all(&directory)?;
     let script = directory.join("mkbox-setup.ps1");
-    std::fs::write(&script, SETUP_SCRIPT)?;
+    std::fs::write(&script, SETUP_SCRIPT).map_err(|_| {
+        io::Error::other(crate::setup_error::SetupErrorCode::ScriptWriteFailed.label())
+    })?;
+    crate::setup_error::clear_report();
 
     let exe = std::env::current_exe()?;
     let command = setup_command(action, account, &script, &exe);
@@ -45,13 +48,23 @@ pub fn setup(action: SetupAction, account: &str) -> io::Result<()> {
             "-Command",
             &command,
         ])
-        .status()?;
+        .status()
+        .map_err(|_| {
+            io::Error::other(crate::setup_error::SetupErrorCode::HelperLaunchFailed.label())
+        })?;
     if status.success() {
+        if action == SetupAction::Install && !crate::wfp::setup_version_matches() {
+            return Err(io::Error::other(
+                crate::setup_error::SetupErrorCode::VersionMismatch.label(),
+            ));
+        }
+        crate::setup_error::clear_report();
         Ok(())
     } else {
-        Err(io::Error::other(format!(
-            "the setup script exited with {status}"
-        )))
+        Err(crate::setup_error::setup_error(
+            crate::setup_error::SetupErrorCode::HelperExitNonzero,
+            Some(status),
+        ))
     }
 }
 
