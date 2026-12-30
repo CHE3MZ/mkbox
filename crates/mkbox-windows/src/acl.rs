@@ -319,6 +319,16 @@ pub fn remove(path: &Path, sid: &Sid) -> io::Result<()> {
     set_entry(path, sid, REVOKE_ACCESS, 0, 0)
 }
 
+/// Remove every access entry for `sid` on `path`.
+///
+/// # Errors
+///
+/// Returns the operating system error when the access list cannot be read or
+/// written.
+pub fn revoke(path: &Path, sid: &Sid) -> io::Result<()> {
+    set_entry(path, sid, REVOKE_ACCESS, 0, 0)
+}
+
 /// Whether `path` already has an access entry for `sid`.
 ///
 /// # Errors

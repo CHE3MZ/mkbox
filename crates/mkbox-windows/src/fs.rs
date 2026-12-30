@@ -12,7 +12,7 @@ use mkbox_core::{FilesystemPolicy, PathEntry};
 use crate::acl::{Sid, deny, grant};
 
 /// Rights granted or denied on a path.
-mod rights {
+pub mod rights {
     /// Read data, attributes, and extended attributes.
     pub const READ: u32 = 0x0012_0089;
     /// Write data, append, attributes, and extended attributes.

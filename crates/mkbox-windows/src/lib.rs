@@ -9,15 +9,19 @@
 #[cfg(windows)]
 mod acl;
 #[cfg(windows)]
-mod capability;
+pub mod capability;
 #[cfg(windows)]
-mod credentials;
+pub mod credentials;
+#[cfg(windows)]
+pub mod deny_read_state;
 #[cfg(windows)]
 mod denybin;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 pub mod fs;
+#[cfg(windows)]
+pub mod launch_environment;
 #[cfg(windows)]
 mod no_reparse;
 #[cfg(windows)]
@@ -53,7 +57,8 @@ pub use probe::availability;
 pub use setup::{SetupAction, setup};
 #[cfg(windows)]
 pub use spawn::{
-    SandboxProcess, environment_block, launch_parts, run_as_sandbox, spawn, spawn_restricted,
+    JobGuard, SandboxProcess, environment_block, launch_parts, run_as_sandbox, spawn,
+    spawn_restricted,
 };
 #[cfg(windows)]
 pub use token::RestrictedToken;

@@ -19,6 +19,7 @@ pub struct SandboxedProcess {
     bridge: Option<NetworkBridge>,
     #[cfg(windows)]
     _denybin: Option<mkbox_windows::DenyBin>,
+    cancel: Option<mkbox_core::CancellationToken>,
 }
 
 /// The running process, in whatever form the backend produced.
@@ -189,6 +190,28 @@ impl SandboxedProcess {
     ///
     /// Returns the IO error from waiting.
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(mkbox_core::CancellationToken::is_cancelled)
+        {
+            let _ = self.kill();
+        }
+        if self.cancel.is_some() {
+            loop {
+                if let Some(status) = self.try_wait()? {
+                    return Ok(status);
+                }
+                if self
+                    .cancel
+                    .as_ref()
+                    .is_some_and(mkbox_core::CancellationToken::is_cancelled)
+                {
+                    let _ = self.kill();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
         match &mut self.inner {
             Inner::Child(child) => child.wait(),
             #[cfg(unix)]
@@ -517,9 +540,11 @@ pub fn spawn(
             .map_err(|error| {
                 SandboxError::Spawn(format!("could not start the network proxy: {error}"))
             })?;
-        dispatch(
+        let mut process = dispatch(
             &resolved, command, resolution, options, proxy_port, violations,
-        )
+        )?;
+        process.cancel.clone_from(&options.windows.cancel);
+        Ok(process)
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -937,6 +962,33 @@ fn windows_env(
 }
 
 #[cfg(windows)]
+fn sync_deny_read_state(
+    resolved: &SandboxPolicy,
+    tier: Tier,
+    state_path: Option<&std::path::Path>,
+) -> Result<()> {
+    let Some(state_path) = state_path else {
+        return Ok(());
+    };
+    let sid = match tier {
+        Tier::WindowsElevated => {
+            let credentials = mkbox_windows::credentials::read().map_err(|error| {
+                SandboxError::Spawn(format!("could not read sandbox credentials: {error}"))
+            })?;
+            mkbox_windows::Sid::from_account(&credentials.user).map_err(|error| {
+                SandboxError::Spawn(format!("could not resolve sandbox SID: {error}"))
+            })?
+        }
+        Tier::WindowsRestricted => mkbox_windows::capability::current().map_err(|error| {
+            SandboxError::Spawn(format!("could not read capability SID: {error}"))
+        })?,
+        _ => return Ok(()),
+    };
+    mkbox_windows::deny_read_state::sync(&resolved.filesystem, &sid, state_path)
+        .map_err(|error| SandboxError::Spawn(format!("could not sync deny-read state: {error}")))
+}
+
+#[cfg(windows)]
 fn spawn_windows(
     resolved: &SandboxPolicy,
     command: &Command,
@@ -966,6 +1018,11 @@ fn spawn_windows(
             }
         }
     }
+    sync_deny_read_state(
+        resolved,
+        resolution.tier,
+        options.windows.deny_read_state_path.as_deref(),
+    )?;
     let (env, denybin) = windows_env(&command.env, resolution.tier, proxy_port)?;
     if resolution.tier == Tier::WindowsPsec {
         let proxy_url = proxy_port.map(|port| format!("http://127.0.0.1:{port}"));
@@ -987,6 +1044,7 @@ fn spawn_windows(
             inner: Inner::Windows(process),
             violations,
             _denybin: denybin,
+            cancel: None,
         });
     }
     let process = if resolution.tier == Tier::WindowsRestricted {
@@ -998,6 +1056,7 @@ fn spawn_windows(
             &command.env_remove,
             command.clear_env,
             &command.cwd,
+            options.windows.chunked_env,
         )
     } else {
         mkbox_windows::spawn(
@@ -1010,6 +1069,7 @@ fn spawn_windows(
             &command.cwd,
             options.windows.logon_with_profile,
             &locate_relay().unwrap_or_else(|| std::path::PathBuf::from("mkbox")),
+            options.windows.chunked_env,
         )
     }
     .map_err(|error| SandboxError::Spawn(format!("could not run {}: {error}", command.program)))?;
@@ -1018,6 +1078,7 @@ fn spawn_windows(
         inner: Inner::Windows(process),
         violations,
         _denybin: denybin,
+        cancel: None,
     })
 }
 
@@ -1058,6 +1119,7 @@ fn spawn_prepared(
         bridge: None,
         #[cfg(windows)]
         _denybin: None,
+        cancel: None,
     })
 }
 
@@ -1110,6 +1172,7 @@ fn spawn_pty_process(
         bridge: None,
         #[cfg(windows)]
         _denybin: None,
+        cancel: None,
     })
 }
 

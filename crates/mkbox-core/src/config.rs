@@ -137,6 +137,7 @@ impl Config {
             windows: WindowsOptions {
                 proxy_port_range: self.windows.proxy_range(),
                 logon_with_profile: self.windows.logon_with_profile,
+                ..WindowsOptions::default()
             },
         }
     }

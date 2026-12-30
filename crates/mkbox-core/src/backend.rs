@@ -59,6 +59,16 @@ pub struct WindowsOptions {
     /// directory. Turn it on when a sandboxed program needs `HKCU` or the
     /// per-user shell folders.
     pub logon_with_profile: bool,
+    /// Optional JSON state file that tracks persistent deny-read ACLs.
+    ///
+    /// Off by default so ordinary runs leave no ACL state behind.
+    pub deny_read_state_path: Option<PathBuf>,
+    /// Pass long environment payloads through numbered chunks.
+    ///
+    /// Off by default; intended for library callers with large configs.
+    pub chunked_env: bool,
+    /// Optional token that kills the process tree when cancelled.
+    pub cancel: Option<crate::cancel::CancellationToken>,
 }
 
 impl Default for WindowsOptions {
@@ -66,6 +76,9 @@ impl Default for WindowsOptions {
         Self {
             proxy_port_range: (60080, 60089),
             logon_with_profile: false,
+            deny_read_state_path: None,
+            chunked_env: false,
+            cancel: None,
         }
     }
 }
